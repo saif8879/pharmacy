@@ -1,0 +1,413 @@
+"""Create the canonical pharmacy schema."""
+
+from alembic import op
+
+revision = "0001_initial"
+down_revision = None
+branch_labels = None
+depends_on = None
+
+# Frozen initial DDL derived from docs/schema.sql.
+DDL = """
+CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+CREATE TABLE tenants (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    pharmcode       VARCHAR(64) UNIQUE NOT NULL, 
+    name            VARCHAR(255) NOT NULL,
+    gst_number      VARCHAR(50),
+    owner_contact   VARCHAR(50),
+    address         TEXT,
+    settings        JSONB NOT NULL DEFAULT '{}'::jsonb, 
+    is_active       BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE branches (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    name            VARCHAR(255) NOT NULL,
+    code            VARCHAR(50),
+    address         TEXT,
+    phone           VARCHAR(50),
+    printer_config  JSONB NOT NULL DEFAULT '{}'::jsonb,
+    is_active       BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (tenant_id, code)
+);
+
+CREATE INDEX idx_branches_tenant ON branches (tenant_id);
+
+CREATE TYPE user_role AS ENUM (
+    'owner_admin',
+    'pharmacist',
+    'purchase_manager',
+    'cashier',
+    'accountant'
+);
+
+CREATE TABLE users (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    branch_id       UUID REFERENCES branches(id) ON DELETE SET NULL, 
+    full_name       VARCHAR(255) NOT NULL,
+    email           VARCHAR(255) NOT NULL,
+    phone           VARCHAR(50),
+    password_hash   TEXT NOT NULL,
+    role            user_role NOT NULL,
+    is_active       BOOLEAN NOT NULL DEFAULT TRUE,
+    last_login_at   TIMESTAMPTZ,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (tenant_id, email)
+);
+
+CREATE INDEX idx_users_tenant_role ON users (tenant_id, role);
+
+CREATE TYPE custom_field_type AS ENUM (
+    'text',
+    'number',
+    'boolean',
+    'date',
+    'select',
+    'multi_select'
+);
+
+CREATE TABLE custom_field_definitions (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    entity_type     VARCHAR(50) NOT NULL, 
+    field_key       VARCHAR(100) NOT NULL,
+    field_label     VARCHAR(150) NOT NULL,
+    field_type      custom_field_type NOT NULL,
+    options         JSONB NOT NULL DEFAULT '[]'::jsonb,
+    default_value   JSONB,
+    is_required     BOOLEAN NOT NULL DEFAULT FALSE,
+    is_searchable   BOOLEAN NOT NULL DEFAULT FALSE, 
+    show_in_list    BOOLEAN NOT NULL DEFAULT FALSE,
+    display_order   INTEGER NOT NULL DEFAULT 0,
+    is_active       BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (tenant_id, entity_type, field_key)
+);
+
+CREATE INDEX idx_cfd_tenant_entity ON custom_field_definitions (tenant_id, entity_type) WHERE is_active = TRUE;
+
+CREATE TABLE suppliers (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    name            VARCHAR(255) NOT NULL,
+    contact_name    VARCHAR(255),
+    phone           VARCHAR(50),
+    email           VARCHAR(255),
+    gst_number      VARCHAR(50),
+    payment_terms   VARCHAR(100),
+    address         TEXT,
+    custom_fields   JSONB NOT NULL DEFAULT '{}'::jsonb,
+    is_active       BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_suppliers_tenant_name ON suppliers (tenant_id, name);
+
+CREATE INDEX idx_suppliers_custom_fields ON suppliers USING GIN (custom_fields jsonb_path_ops);
+
+CREATE TABLE customers (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    name            VARCHAR(255) NOT NULL,
+    phone           VARCHAR(50) NOT NULL,
+    whatsapp_opt_in BOOLEAN NOT NULL DEFAULT FALSE,
+    age             SMALLINT,
+    gender          VARCHAR(20),
+    address         TEXT,
+    custom_fields   JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (tenant_id, phone)
+);
+
+CREATE INDEX idx_customers_tenant_name ON customers (tenant_id, name);
+
+CREATE INDEX idx_customers_custom_fields ON customers USING GIN (custom_fields jsonb_path_ops);
+
+CREATE TABLE customer_family_members (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    customer_id     UUID NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+    name            VARCHAR(255) NOT NULL,
+    relation        VARCHAR(50), 
+    phone           VARCHAR(50),
+    age             SMALLINT,
+    gender          VARCHAR(20),
+    custom_fields   JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_family_customer ON customer_family_members (tenant_id, customer_id);
+
+CREATE INDEX idx_family_custom_fields ON customer_family_members USING GIN (custom_fields jsonb_path_ops);
+
+CREATE TABLE doctors (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    name            VARCHAR(255) NOT NULL,
+    registration_no VARCHAR(100),
+    phone           VARCHAR(50),
+    clinic_name     VARCHAR(255),
+    custom_fields   JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_doctors_tenant_name ON doctors (tenant_id, name);
+
+CREATE TABLE items (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    item_code       VARCHAR(100),
+    barcode         VARCHAR(100),
+    brand_name      VARCHAR(255) NOT NULL,
+    generic_name    VARCHAR(255),
+    company_name    VARCHAR(255),
+    category        VARCHAR(100),
+    schedule        VARCHAR(50), 
+    hsn_code        VARCHAR(30),
+    gst_rate        NUMERIC(5,2) NOT NULL DEFAULT 0.00,
+    reorder_level   INTEGER NOT NULL DEFAULT 10,
+    rack_location   VARCHAR(100),
+    custom_fields   JSONB NOT NULL DEFAULT '{}'::jsonb,
+    is_active       BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (tenant_id, item_code)
+);
+
+CREATE INDEX idx_items_tenant_barcode ON items (tenant_id, barcode);
+
+CREATE INDEX idx_items_tenant_brand ON items (tenant_id, brand_name);
+
+CREATE INDEX idx_items_custom_fields ON items USING GIN (custom_fields jsonb_path_ops);
+
+CREATE TABLE item_batches (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    branch_id       UUID NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+    item_id         UUID NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    batch_no        VARCHAR(100) NOT NULL,
+    expiry_date     DATE NOT NULL,
+    mrp             NUMERIC(12,2) NOT NULL,
+    purchase_rate   NUMERIC(12,2) NOT NULL,
+    sale_rate       NUMERIC(12,2) NOT NULL,
+    qty_on_hand     INTEGER NOT NULL DEFAULT 0 CHECK (qty_on_hand >= 0),
+    custom_fields   JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (tenant_id, branch_id, item_id, batch_no)
+);
+
+CREATE INDEX idx_batches_expiry ON item_batches (tenant_id, branch_id, expiry_date);
+
+CREATE INDEX idx_batches_item_stock ON item_batches (tenant_id, branch_id, item_id, qty_on_hand);
+
+CREATE INDEX idx_batches_custom_fields ON item_batches USING GIN (custom_fields jsonb_path_ops);
+
+CREATE TYPE stock_movement_type AS ENUM (
+    'purchase_inward',
+    'purchase_return',
+    'sale_outward',
+    'sale_return',
+    'adjustment_add',
+    'adjustment_deduct',
+    'damage_writeoff'
+);
+
+CREATE TABLE stock_ledger (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    branch_id       UUID NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+    item_id         UUID NOT NULL REFERENCES items(id),
+    batch_id        UUID NOT NULL REFERENCES item_batches(id),
+    movement_type   stock_movement_type NOT NULL,
+    qty_change      INTEGER NOT NULL, 
+    qty_after       INTEGER NOT NULL,
+    reference_type  VARCHAR(50),      
+    reference_id    UUID,
+    reason          TEXT,
+    created_by      UUID REFERENCES users(id),
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_stock_ledger_item ON stock_ledger (tenant_id, branch_id, item_id, created_at DESC);
+
+CREATE TYPE doc_status AS ENUM ('draft', 'completed', 'cancelled', 'returned');
+
+CREATE TABLE purchases (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    branch_id       UUID NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+    supplier_id     UUID NOT NULL REFERENCES suppliers(id),
+    invoice_no      VARCHAR(100) NOT NULL,
+    invoice_date    DATE NOT NULL,
+    status          doc_status NOT NULL DEFAULT 'draft',
+    subtotal        NUMERIC(12,2) NOT NULL DEFAULT 0,
+    tax_total       NUMERIC(12,2) NOT NULL DEFAULT 0,
+    discount_total  NUMERIC(12,2) NOT NULL DEFAULT 0,
+    grand_total     NUMERIC(12,2) NOT NULL DEFAULT 0,
+    paid_amount     NUMERIC(12,2) NOT NULL DEFAULT 0,
+    due_amount      NUMERIC(12,2) NOT NULL DEFAULT 0,
+    notes           TEXT,
+    custom_fields   JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_by      UUID REFERENCES users(id),
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (tenant_id, supplier_id, invoice_no)
+);
+
+CREATE INDEX idx_purchases_tenant_date ON purchases (tenant_id, branch_id, invoice_date DESC);
+
+CREATE INDEX idx_purchases_custom_fields ON purchases USING GIN (custom_fields jsonb_path_ops);
+
+CREATE TABLE purchase_items (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    purchase_id     UUID NOT NULL REFERENCES purchases(id) ON DELETE CASCADE,
+    item_id         UUID NOT NULL REFERENCES items(id),
+    batch_id        UUID REFERENCES item_batches(id),
+    batch_no        VARCHAR(100) NOT NULL,
+    expiry_date     DATE NOT NULL,
+    qty             INTEGER NOT NULL CHECK (qty > 0),
+    cost_rate       NUMERIC(12,2) NOT NULL,
+    mrp             NUMERIC(12,2) NOT NULL,
+    tax_rate        NUMERIC(5,2) NOT NULL DEFAULT 0,
+    tax_amount      NUMERIC(12,2) NOT NULL DEFAULT 0,
+    line_total      NUMERIC(12,2) NOT NULL
+);
+
+CREATE TYPE sale_status AS ENUM ('held', 'completed', 'cancelled', 'partially_returned', 'returned');
+
+CREATE TABLE sales (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id           UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    branch_id           UUID NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+    invoice_no          VARCHAR(100) NOT NULL,
+    customer_id         UUID REFERENCES customers(id),
+    family_member_id    UUID REFERENCES customer_family_members(id),
+    doctor_id           UUID REFERENCES doctors(id),
+    status              sale_status NOT NULL DEFAULT 'completed',
+    subtotal            NUMERIC(12,2) NOT NULL DEFAULT 0,
+    discount_total      NUMERIC(12,2) NOT NULL DEFAULT 0,
+    tax_total           NUMERIC(12,2) NOT NULL DEFAULT 0,
+    grand_total         NUMERIC(12,2) NOT NULL DEFAULT 0,
+    paid_amount         NUMERIC(12,2) NOT NULL DEFAULT 0,
+    due_amount          NUMERIC(12,2) NOT NULL DEFAULT 0,
+    custom_fields       JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_by          UUID REFERENCES users(id),
+    created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (tenant_id, branch_id, invoice_no)
+);
+
+CREATE INDEX idx_sales_tenant_date ON sales (tenant_id, branch_id, created_at DESC);
+
+CREATE INDEX idx_sales_held ON sales (tenant_id, branch_id) WHERE status = 'held';
+
+CREATE INDEX idx_sales_custom_fields ON sales USING GIN (custom_fields jsonb_path_ops);
+
+CREATE TABLE sale_items (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    sale_id         UUID NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
+    item_id         UUID NOT NULL REFERENCES items(id),
+    batch_id        UUID NOT NULL REFERENCES item_batches(id),
+    qty             INTEGER NOT NULL CHECK (qty > 0),
+    returned_qty    INTEGER NOT NULL DEFAULT 0,
+    unit_price      NUMERIC(12,2) NOT NULL,
+    discount_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+    tax_rate        NUMERIC(5,2) NOT NULL DEFAULT 0,
+    tax_amount      NUMERIC(12,2) NOT NULL DEFAULT 0,
+    line_total      NUMERIC(12,2) NOT NULL
+);
+
+CREATE TYPE payment_mode AS ENUM ('cash', 'upi', 'card', 'bank_transfer', 'credit');
+
+CREATE TYPE payment_direction AS ENUM ('inflow', 'outflow');
+
+CREATE TABLE payments (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    branch_id       UUID NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+    direction       payment_direction NOT NULL,
+    mode            payment_mode NOT NULL,
+    amount          NUMERIC(12,2) NOT NULL CHECK (amount > 0),
+    reference_type  VARCHAR(50) NOT NULL, 
+    reference_id    UUID NOT NULL,
+    external_ref    VARCHAR(150),         
+    paid_at         TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    created_by      UUID REFERENCES users(id)
+);
+
+CREATE INDEX idx_payments_tenant_date ON payments (tenant_id, branch_id, paid_at DESC);
+
+CREATE TABLE ledger_entries (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    branch_id       UUID NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+    party_type      VARCHAR(20) NOT NULL CHECK (party_type IN ('customer', 'supplier')),
+    party_id        UUID NOT NULL,
+    debit           NUMERIC(12,2) NOT NULL DEFAULT 0,
+    credit          NUMERIC(12,2) NOT NULL DEFAULT 0,
+    reference_type  VARCHAR(50),
+    reference_id    UUID,
+    notes           TEXT,
+    entry_date      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_ledger_party ON ledger_entries (tenant_id, party_type, party_id, entry_date DESC);
+
+CREATE TABLE audit_logs (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    user_id         UUID REFERENCES users(id),
+    actor_type      VARCHAR(30) NOT NULL DEFAULT 'user', 
+    action          VARCHAR(100) NOT NULL,
+    entity_type     VARCHAR(50) NOT NULL,
+    entity_id       UUID,
+    old_values      JSONB,
+    new_values      JSONB,
+    ip_address      INET,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX idx_audit_tenant_time ON audit_logs (tenant_id, created_at DESC);
+"""
+
+
+def upgrade() -> None:
+    for statement in DDL.split(";"):
+        if statement.strip():
+            op.execute(statement.strip())
+
+
+def downgrade() -> None:
+    op.execute("DROP TABLE audit_logs")
+    op.execute("DROP TABLE ledger_entries")
+    op.execute("DROP TABLE payments")
+    op.execute("DROP TABLE sale_items")
+    op.execute("DROP TABLE sales")
+    op.execute("DROP TABLE purchase_items")
+    op.execute("DROP TABLE purchases")
+    op.execute("DROP TABLE stock_ledger")
+    op.execute("DROP TABLE item_batches")
+    op.execute("DROP TABLE items")
+    op.execute("DROP TABLE doctors")
+    op.execute("DROP TABLE customer_family_members")
+    op.execute("DROP TABLE customers")
+    op.execute("DROP TABLE suppliers")
+    op.execute("DROP TABLE custom_field_definitions")
+    op.execute("DROP TABLE users")
+    op.execute("DROP TABLE branches")
+    op.execute("DROP TABLE tenants")
+    op.execute("DROP TYPE payment_direction")
+    op.execute("DROP TYPE payment_mode")
+    op.execute("DROP TYPE sale_status")
+    op.execute("DROP TYPE doc_status")
+    op.execute("DROP TYPE stock_movement_type")
+    op.execute("DROP TYPE custom_field_type")
+    op.execute("DROP TYPE user_role")
+    # pgcrypto can be shared with other applications in the database.
