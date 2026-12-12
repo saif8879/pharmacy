@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Banknote, Barcode, CreditCard, History, Plus, ReceiptText, Search, Smartphone, Split, Trash2 } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
-import { ApiError, label, money, pathWith, queryClient, today, useApi, useAuth, useWrite, api, type Custom, type Page, type Profile, type RecordRow, type Row } from './api'
+import { ApiError, isReadOnly, label, money, pathWith, queryClient, today, useApi, useAuth, useWrite, api, type Custom, type Page, type Profile, type RecordRow, type Row } from './api'
 import { asRow, asText, Badge, Button, DynamicFieldsForm, dynamicColumns, Empty, ErrorLine, Field, Input, Loading, Modal, moneyColumn, PageTitle, Pagination, Table, Tabs, dateColumn, useDefinitions } from './ui'
 import { MasterDrawer } from './directories'
 import { cents, decimal, DocumentReturn, Invoice, type Document } from './documents'
@@ -67,7 +67,9 @@ function CartLine({ line, update, remove }: { line: Cart; update: (line: Cart) =
 
 export function Sales({ profile }: { profile: Profile }) {
   const [params, setParams] = useSearchParams()
-  const view = params.get('view') ?? 'new'
+  const readOnly = isReadOnly(profile)
+  const requestedView = params.get('view')
+  const view = readOnly && requestedView !== 'held' ? 'history' : requestedView ?? 'new'
   const invoiceId = params.get('id')
   const [invoice, setInvoice] = useState<Document>()
   const [heldDrawer, setHeldDrawer] = useState(false)
@@ -82,26 +84,28 @@ export function Sales({ profile }: { profile: Profile }) {
   const paper = asText(printer.paper).toLowerCase() === 'thermal' ? 'thermal' : 'a4'
   const history = useApi<Page<Document>>(view === 'history' || view === 'returns' ? pathWith('/sales', { limit: 25, offset: historyOffset }) : null)
   const tabs = [{ id: 'new', label: 'New sale' }, { id: 'held', label: 'Held bills' }, { id: 'history', label: 'Sales history' }, { id: 'returns', label: 'Returns' }]
+    .filter(tab => !readOnly || ['held', 'history'].includes(tab.id))
+  const canShare = !readOnly && profile.whatsapp_enabled
   return <div className="stack">
     <PageTitle title="Sales & POS" description={`${profile.branches.find(branch => branch.id === profile.active_branch_id)?.name ?? 'Active branch'} · Counter workspace`}>
       <Button onClick={() => setHeldDrawer(true)}><History size={17} /> Held bills</Button>
-      <Button onClick={() => setParams({ view: 'returns' })}><ReceiptText size={17} /> Return</Button>
+      {!readOnly && <Button onClick={() => setParams({ view: 'returns' })}><ReceiptText size={17} /> Return</Button>}
     </PageTitle>
     <Tabs tabs={tabs} value={view} onChange={next => { setHistoryOffset(0); setParams({ view: next }) }} />
-    <div hidden={view !== 'new'}><Pos active={view === 'new'} onInvoice={setInvoice} /></div>
-    {view === 'held' && <section className="panel"><HeldBills onResume={setResumeId} /></section>}
+    {!readOnly && <div hidden={view !== 'new'}><Pos active={view === 'new'} onInvoice={setInvoice} /></div>}
+    {view === 'held' && <section className="panel"><HeldBills onResume={readOnly ? undefined : setResumeId} /></section>}
     {(view === 'history' || view === 'returns') && <section className="panel stack"><h2>{view === 'returns' ? 'Select an invoice to return' : 'Invoices'}</h2><ErrorLine error={history.error} />
       {history.isPending ? <Loading /> : <Table rows={history.data?.items.filter(row => view !== 'returns' || ['completed', 'partially_returned'].includes(asText(row.status)))} columns={[
         { key: 'invoice_no', label: 'Invoice' }, dateColumn('created_at', 'Date'), { key: 'status', render: row => <Badge value={row.status} /> },
         moneyColumn('grand_total', 'Total'), moneyColumn('due_amount', 'Due'), ...dynamicColumns(definitions.data),
         { key: 'action', label: '', render: row => view === 'returns' ? <Button onClick={() => setReturnId(row.id)}>Return</Button> : <Button onClick={() => setParams({ view, id: row.id })}>View invoice</Button> },
-        ...(view === 'history' ? [{ key: 'whatsapp', label: 'WhatsApp', render: (row: Document) => row.customer_id ? <ShareOnWhatsApp saleId={row.id} /> : null }] : []),
+        ...(view === 'history' && canShare ? [{ key: 'whatsapp', label: 'WhatsApp', render: (row: Document) => row.customer_id ? <ShareOnWhatsApp saleId={row.id} /> : null }] : []),
       ]} />}<Pagination page={history.data} offset={historyOffset} onChange={setHistoryOffset} /></section>}
-    {heldDrawer && <Modal drawer title="Held bills" onClose={() => setHeldDrawer(false)}><HeldBills onResume={id => { setHeldDrawer(false); setResumeId(id) }} /></Modal>}
-    {resumeId && (resume.data ? <Resume sale={resume.data} onClose={() => setResumeId(undefined)} onInvoice={setInvoice} /> : <Modal title="Held bill" onClose={() => setResumeId(undefined)}>{resume.error ? <ErrorLine error={resume.error} /> : <Loading />}</Modal>)}
-    {returnId && (returns.data ? <DocumentReturn kind="sales" document={returns.data} onClose={() => setReturnId(undefined)} onSaved={setInvoice} /> : <Modal title="Sale return" onClose={() => setReturnId(undefined)}>{returns.error ? <ErrorLine error={returns.error} /> : <Loading />}</Modal>)}
-    {invoice && <Invoice sale={invoice} initialPaper={paper} onClose={() => setInvoice(undefined)} />}
-    {invoiceId && !invoice && (detail.data ? <Invoice sale={detail.data} initialPaper={paper} onClose={() => setParams({ view })} /> : <Modal title="Invoice" onClose={() => setParams({ view })}>{detail.error ? <ErrorLine error={detail.error} /> : <Loading />}</Modal>)}
+    {heldDrawer && <Modal drawer title="Held bills" onClose={() => setHeldDrawer(false)}><HeldBills onResume={readOnly ? undefined : id => { setHeldDrawer(false); setResumeId(id) }} /></Modal>}
+    {!readOnly && resumeId && (resume.data ? <Resume sale={resume.data} onClose={() => setResumeId(undefined)} onInvoice={setInvoice} /> : <Modal title="Held bill" onClose={() => setResumeId(undefined)}>{resume.error ? <ErrorLine error={resume.error} /> : <Loading />}</Modal>)}
+    {!readOnly && returnId && (returns.data ? <DocumentReturn kind="sales" document={returns.data} onClose={() => setReturnId(undefined)} onSaved={setInvoice} /> : <Modal title="Sale return" onClose={() => setReturnId(undefined)}>{returns.error ? <ErrorLine error={returns.error} /> : <Loading />}</Modal>)}
+    {invoice && <Invoice sale={invoice} initialPaper={paper} whatsappEnabled={canShare} onClose={() => setInvoice(undefined)} />}
+    {invoiceId && !invoice && (detail.data ? <Invoice sale={detail.data} initialPaper={paper} whatsappEnabled={canShare} onClose={() => setParams({ view })} /> : <Modal title="Invoice" onClose={() => setParams({ view })}>{detail.error ? <ErrorLine error={detail.error} /> : <Loading />}</Modal>)}
   </div>
 }
 
@@ -230,7 +234,7 @@ function Pos({ active, onInvoice }: { active: boolean; onInvoice: (sale: Documen
   </form>
 }
 
-function HeldBills({ onResume }: { onResume: (id: string) => void }) {
+function HeldBills({ onResume }: { onResume?: (id: string) => void }) {
   const [offset, setOffset] = useState(0)
   const [discard, setDiscard] = useState<string>()
   const query = useApi<Page<Document>>(pathWith('/sales/held', { limit: 20, offset }))
@@ -239,10 +243,10 @@ function HeldBills({ onResume }: { onResume: (id: string) => void }) {
   return <div className="stack"><ErrorLine error={query.error ?? write.error} />{query.isPending ? <Loading /> : <Table rows={query.data?.items} columns={[
     dateColumn('created_at', 'Held since'), moneyColumn('grand_total', 'Total'), ...dynamicColumns(definitions.data),
     { key: 'source', label: 'Source', render: row => row.source === 'whatsapp' ? <span className="badge badge-green">WhatsApp</span> : 'Counter' },
-    { key: 'actions', label: '', render: row => <div className="actions"><Button variant="primary" onClick={() => onResume(row.id)}>Resume</Button><Button variant="quiet" onClick={() => setDiscard(row.id)}>Discard</Button></div> },
+    ...(onResume ? [{ key: 'actions', label: '', render: (row: Document) => <div className="actions"><Button variant="primary" onClick={() => onResume(row.id)}>Resume</Button><Button variant="quiet" onClick={() => setDiscard(row.id)}>Discard</Button></div> }] : []),
   ]} empty="No held bills at this branch." />}
     <Pagination page={query.data} offset={offset} onChange={setOffset} />
-    {discard && <Modal title="Discard held bill?" onClose={() => setDiscard(undefined)}><div className="stack"><p>Discard this draft bill from the active branch.</p><ErrorLine error={write.error} /><div className="form-actions"><Button onClick={() => setDiscard(undefined)}>Cancel</Button><Button variant="danger" disabled={write.isPending} onClick={() => write.mutate({ path: `/sales/${discard}`, method: 'DELETE' }, { onSuccess: () => setDiscard(undefined) })}>Discard bill</Button></div></div></Modal>}
+    {onResume && discard && <Modal title="Discard held bill?" onClose={() => setDiscard(undefined)}><div className="stack"><p>Discard this draft bill from the active branch.</p><ErrorLine error={write.error} /><div className="form-actions"><Button onClick={() => setDiscard(undefined)}>Cancel</Button><Button variant="danger" disabled={write.isPending} onClick={() => write.mutate({ path: `/sales/${discard}`, method: 'DELETE' }, { onSuccess: () => setDiscard(undefined) })}>Discard bill</Button></div></div></Modal>}
   </div>
 }
 

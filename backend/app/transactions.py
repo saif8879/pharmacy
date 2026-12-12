@@ -10,6 +10,7 @@ from sqlalchemy import func, select
 from app.admin import commit as commit
 from app.audit import record_audit_log
 from app.dependencies import Repository, TenantContext, accessible_branches
+from app.features import disabled_pharmacy
 from app.masters import master_data
 from app.medicine_index import StockSummary, item_document, searchable_item_keys, stock_summaries
 from app.models import Branch, Item, ItemBatch, LedgerEntry, Payment, StockLedger, Tenant, User
@@ -48,7 +49,9 @@ async def lock_branch(repo: Repository, actor: TenantContext) -> UUID:
     user = await repo.session.scalar(
         repo.select(User).where(User.id == actor.user_id).execution_options(populate_existing=True),
     )
-    if tenant is None or user is None or not tenant.is_active or not user.is_active or user.role != role:
+    if tenant is not None and not tenant.is_active:
+        raise disabled_pharmacy()
+    if tenant is None or user is None or not user.is_active or user.role != role:
         raise HTTPException(403, "Current user permissions changed")
     branch_id = await branch_id_for(repo, actor)
     await repo.get(Branch, branch_id, lock=True)

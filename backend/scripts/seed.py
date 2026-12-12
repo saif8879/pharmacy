@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from redis.asyncio import Redis
 from sqlalchemy import event, select, text
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from starlette.requests import Request
 
@@ -22,10 +23,11 @@ if __package__ in (None, ""):
 
 from app.custom_fields import cache_key
 from app.dependencies import TenantContext
+from app.features import FeatureSwitches
 from app.medicine_index import reindex_items
 from app.models import (
     AuditLog, Base, Branch, CustomFieldDefinition, Customer, CustomerFamilyMember, Item, ItemBatch,
-    LedgerEntry, Payment, Purchase, Sale, StockLedger, Supplier, Tenant, User,
+    LedgerEntry, Payment, PlatformAdmin, Purchase, Sale, StockLedger, SubscriptionPlan, Supplier, Tenant, User,
 )
 from app.purchases import inward, replace_lines
 from app.repository import TenantRepository
@@ -33,12 +35,20 @@ from app.sales import build_lines, complete_sale, sale_lines, stage_sale_return
 from app.search import TypesenseClient
 from app.security import hash_password
 from app.settings import Settings
+from app.subscriptions import assign_plan
 from app.transaction_schemas import PurchaseLineInput, ReturnInput, SaleLineInput, SaleTender, Tender
 from app.transactions import kpi_cache_key, lock_batches, money, record_transaction
 from scripts.demo_catalog import CUSTOMERS, FAMILIES, MEDICINES, STAFF, SUPPLIERS
 
 DEMO_SLUGS = ("medicare-mumbai", "wellness-pune")
 DEMO_PASSWORD = "PharmacyDemo!2026"
+DEMO_PLATFORM_EMAIL = "superadmin@pharmacycloud.in"
+DEMO_PLATFORM_PASSWORD = "PharmacyPlatformDemo!2026"
+DEMO_PLANS = (
+    ("Starter", 999, 1, 5, FeatureSwitches(bulk_import_enabled=False, tally_export_enabled=False)),
+    ("Growth", 2499, 5, 20, FeatureSwitches(whatsapp_enabled=True)),
+    ("Enterprise", 5999, 25, 100, FeatureSwitches(whatsapp_enabled=True)),
+)
 LOCAL = ZoneInfo("Asia/Kolkata")
 DEMO_REQUEST = Request({"type": "http", "client": ("127.0.0.1", 0)})
 POSTED_COLUMNS = {
@@ -287,10 +297,22 @@ async def seed_database(
     async with sessions.begin() as session:
         # Serialize concurrent invocations, including the first run when there are no tenant rows yet.
         await session.execute(text("SELECT pg_advisory_xact_lock(hashtext('pharmacy-cloud-demo-seed-v1'))"))
+        await session.execute(insert(SubscriptionPlan).values([
+            {"name": name, "monthly_price": price, "max_branches": branches, "max_users": users,
+             "default_feature_flags": flags.model_dump()}
+            for name, price, branches, users, flags in DEMO_PLANS
+        ]).on_conflict_do_nothing(index_elements=[SubscriptionPlan.name]))
+        plans = {plan.name: plan for plan in await session.scalars(
+            select(SubscriptionPlan).where(SubscriptionPlan.name.in_(("Starter", "Growth"))),
+        )}
         event.listen(session.sync_session, "before_flush", set_posting_dates)
         for index, slug in enumerate(slugs):
             mumbai = index == 0
             tenant, repo, branches = await demo_identity(session, slug, password_hash, mumbai=mumbai)
+            if tenant.plan_id is None:
+                assign_plan(tenant, plans["Growth" if mumbai else "Starter"])
+                tenant.subscription_status = "active"
+                tenant.subscription_ends_at = now + timedelta(days=30)
             owner = await repo.get(User, demo_id(slug, "user/owner"))
             items, suppliers, customers = await demo_masters(repo, slug, mumbai=mumbai)
             await demo_purchases(repo, tenant, branches, owner, items, suppliers, today, mumbai=mumbai)
@@ -320,6 +342,11 @@ async def main() -> None:
     try:
         sessions = async_sessionmaker(engine, expire_on_commit=False)
         tenants = await seed_database(sessions, password=os.getenv("PHARMACY_DEMO_PASSWORD", DEMO_PASSWORD))
+        if settings.app_env == "development":
+            password_hash = await hash_password(os.getenv("PHARMACY_DEMO_PLATFORM_PASSWORD", DEMO_PLATFORM_PASSWORD))
+            async with sessions.begin() as session:
+                statement = insert(PlatformAdmin).values(email=DEMO_PLATFORM_EMAIL, password_hash=password_hash)
+                await session.execute(statement.on_conflict_do_nothing(index_elements=[PlatformAdmin.email]))
         try:
             async with httpx.AsyncClient(
                 base_url=settings.typesense_url, timeout=3,

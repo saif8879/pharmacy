@@ -19,6 +19,7 @@ from app.whatsapp_worker import handle_job
 from test_phase2 import BASE, api, auth, checked, signup
 from test_phase3 import SearchTransport
 from test_phase4 import create_master, purchase_data, rows, stock
+from test_platform_admin import ROOT, platform_session
 
 LIVE = os.getenv("PHARMACY_LIVE_TESTS") == "1"
 pytestmark = pytest.mark.skipif(
@@ -27,7 +28,6 @@ pytestmark = pytest.mark.skipif(
 )
 APP_SECRET = "phase10-test-app-secret"
 VERIFY_TOKEN = "phase10-test-verify-token"
-SETTINGS = BASE + "/settings/whatsapp"
 WEBHOOK = BASE + "/webhooks/whatsapp"
 
 
@@ -102,20 +102,25 @@ def test_webhook_signature_challenge_tenant_search_and_idempotent_order():
                 event_hooks={"request": [capture_filter]},
             ) as search_http,
             api(TypesenseClient(search_http), whatsapp_http=graph_http) as (client, slugs, redis, sessions, settings),
+            platform_session(client, sessions) as platform,
         ):
             setup(settings)
             owner, profile = await signup(client, slugs[0])
-            outsider, _ = await signup(client, slugs[1])
+            outsider, other_profile = await signup(client, slugs[1])
             tenant_id = UUID(profile["tenant"]["id"])
+            control = f"{ROOT}/tenants/{tenant_id}"
+            other_control = f"{ROOT}/tenants/{other_profile['tenant']['id']}"
             headers = auth(owner)
-            stored = checked(await client.put(SETTINGS, json=config_payload("123", "456"), headers=headers), 200)
+            stored = checked(await client.put(control + "/whatsapp", json=config_payload("123", "456"), headers=platform), 200)
             assert stored["has_access_token"] and stored["has_verify_token"]
             assert "access_token" not in stored and "verify_token" not in stored
             row, = await rows(sessions, tenant_id, TenantWhatsAppConfig)
             assert row.encrypted_access_token != "phase10-test-access-123"
             assert Fernet(settings.encryption_key.get_secret_value()).decrypt(row.encrypted_access_token).decode() == "phase10-test-access-123"
             assert row.verify_token != VERIFY_TOKEN + "123"
-            checked(await client.put(SETTINGS, json=config_payload("321", "654"), headers=auth(outsider)), 200)
+            checked(await client.put(other_control + "/whatsapp", json=config_payload("321", "654"), headers=platform), 200)
+            for target in (control, other_control):
+                checked(await client.patch(target + "/features", json={"whatsapp_enabled": True}, headers=platform), 200)
             handshake = {"hub.mode": "subscribe", "hub.verify_token": VERIFY_TOKEN + "123",
                          "hub.challenge": "23498765"}
             response = await client.get(WEBHOOK, params=handshake)
@@ -155,6 +160,11 @@ def test_webhook_signature_challenge_tenant_search_and_idempotent_order():
             audit = await rows(sessions, tenant_id, AuditLog)
             assert any(row.action == "sale.held" and row.actor_type == "whatsapp_agent" and row.entity_id == sale.id
                        for row in audit)
+            checked(await client.patch(control + "/features", json={"whatsapp_enabled": False}, headers=platform), 200)
+            quiet = event("123", "456", f"{unique}-disabled", text="Order Shared Brand 123 x 1")
+            checked(await post_event(client, quiet), 200)
+            assert len(graph.sent) == first_count
+            assert len(await rows(sessions, tenant_id, Sale)) == 1
             for suffix in ("search", "family", "order"):
                 await redis.delete(f"wa:msg:{unique}-{suffix}")
 
@@ -168,16 +178,23 @@ def test_share_pdf_opt_out_and_redis_invoice_and_payment_reminders():
             httpx.AsyncClient(base_url="https://graph.facebook.com", transport=httpx.MockTransport(graph)) as graph_http,
             httpx.AsyncClient(base_url="http://typesense", transport=httpx.MockTransport(SearchTransport())) as search_http,
             api(TypesenseClient(search_http), whatsapp_http=graph_http) as (client, slugs, redis, sessions, settings),
+            platform_session(client, sessions) as platform,
         ):
             setup(settings)
             owner, profile = await signup(client, slugs[0])
             headers = auth(owner)
             tenant_id = UUID(profile["tenant"]["id"])
-            checked(await client.put(SETTINGS, json=config_payload(
+            control = f"{ROOT}/tenants/{tenant_id}"
+            whatsapp = control + "/whatsapp"
+            payload = config_payload(
                 "789", "987", auto_send_invoice=True, invoice_template="invoice_pdf", payment_due_template="due_notice",
                 refill_template="refill_notice", refill_reminder_days=1,
-            ), headers=headers), 200)
-            checked(await client.post(SETTINGS + "/test", json={"to": "+919876543333"}, headers=headers), 200)
+            )
+            checked(await client.put(whatsapp, json=payload, headers=platform), 200)
+            assert checked(await client.get(f"{BASE}/auth/me", headers=headers), 200)["whatsapp_enabled"] is False
+            checked(await client.patch(control + "/features", json={"whatsapp_enabled": True}, headers=platform), 200)
+            assert checked(await client.get(f"{BASE}/auth/me", headers=headers), 200)["whatsapp_enabled"] is True
+            checked(await client.post(whatsapp + "/test", json={"to": "+919876543333"}, headers=platform), 200)
             assert graph.sent[-1][1]["template"]["name"] == "hello_world"
             batch = await prepare_stock(client, headers, "Invoice Medicine", "WA-C")
             patient = await create_master(client, headers, "customers", {
@@ -202,13 +219,20 @@ def test_share_pdf_opt_out_and_redis_invoice_and_payment_reminders():
                     AuditLog.action == "sale.completed", AuditLog.entity_id == UUID(sale["id"]),
                 ))
                 completion.created_at = datetime.now(UTC) - timedelta(days=2)
-            queued = checked(await client.post(SETTINGS + "/reminders", headers=headers), 202)
+            queued = checked(await client.post(whatsapp + "/reminders", headers=platform), 202)
             assert queued["queued"] == 2
-            assert checked(await client.post(SETTINGS + "/reminders", headers=headers), 202)["queued"] == 0
+            assert checked(await client.post(whatsapp + "/reminders", headers=platform), 202)["queued"] == 0
             for raw in await redis.zrange(QUEUE, 0, -1):
                 if json.loads(raw)["tenant_id"] == str(tenant_id):
                     await handle_job(redis, sessions, settings, graph_http, raw.decode())
             assert {data["template"]["name"] for _, data in graph.sent[-2:]} == {"refill_notice", "due_notice"}
+            checked(await client.put(whatsapp, json={**payload, "is_enabled": False}, headers=platform), 200)
+            checked(await client.post(path, headers=headers), 403)
+            assert checked(await client.get(f"{BASE}/auth/me", headers=headers), 200)["whatsapp_enabled"] is False
+            checked(await client.put(whatsapp, json=payload, headers=platform), 200)
+            checked(await client.patch(control + "/features", json={"whatsapp_enabled": False}, headers=platform), 200)
+            checked(await client.post(path, headers=headers), 403)
+            checked(await client.patch(control + "/features", json={"whatsapp_enabled": True}, headers=platform), 200)
 
             checked(await client.patch(f"{BASE}/customers/{patient['id']}", headers=headers,
                                        json={"whatsapp_opt_in": False}), 200)

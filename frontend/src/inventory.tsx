@@ -49,7 +49,7 @@ export function Inventory({ profile }: { profile: Profile }) {
   return <div className="stack">
     <PageTitle title="Inventory" description="Find medicines, check stock and manage batch movement.">
       {writable && <Button variant="primary" onClick={() => setEditor('new')}><PackagePlus size={18} /> Add medicine</Button>}
-      {buying && <Button onClick={() => setImporting(true)}><Upload size={17} /> Import medicines</Button>}
+      {buying && profile.feature_flags.bulk_import_enabled && <Button onClick={() => setImporting(true)}><Upload size={17} /> Import medicines</Button>}
     </PageTitle>
     <Tabs value={view} tabs={viewOptions} onChange={next => { setOffset(0); setParams({ view: next, ...(id ? { id } : {}) }) }} />
     {message && <div className="notice" role="status">{message}</div>}

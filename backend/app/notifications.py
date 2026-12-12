@@ -122,14 +122,15 @@ async def notifications(
     request: Request, context: Context, repo: Repository, limit: PageLimit = 25, offset: PageOffset = 0,
 ):
     branch = await branch_id_for(repo, context)
-    try:
-        check = await request.app.state.redis.set(
-            f"notifications:check:{repo.tenant_id}:{branch}", "1", ex=CHECK_INTERVAL, nx=True,
-        )
-    except RedisError:
-        check = True
-    if check:
-        await check_alerts(repo, context)
+    if not (context.support_mode or context.subscription_expired):
+        try:
+            check = await request.app.state.redis.set(
+                f"notifications:check:{repo.tenant_id}:{branch}", "1", ex=CHECK_INTERVAL, nx=True,
+            )
+        except RedisError:
+            check = True
+        if check:
+            await check_alerts(repo, context)
     query = visible(repo, branch, context.role)
     total = await repo.session.scalar(select(func.count()).select_from(query.subquery()))
     unread = await repo.session.scalar(select(func.count()).select_from(

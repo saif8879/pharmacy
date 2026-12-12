@@ -5,11 +5,11 @@ from typing import Literal
 from uuid import UUID
 from xml.etree.ElementTree import Element, SubElement, tostring
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, text
 
-from app.dependencies import Context, Repository
+from app.dependencies import Context, Repository, require_feature
 from app.models import Customer, LedgerEntry, Purchase, Sale, Supplier
 from app.reports import attachment, reporting_scope, session_rows, stream_csv
 
@@ -117,7 +117,7 @@ async def tally_xml(request, scope, settings):
     yield b"</REQUESTDATA></IMPORTDATA></BODY></ENVELOPE>"
 
 
-@router.get("/tally")
+@router.get("/tally", dependencies=[Depends(require_feature("tally_export_enabled"))])
 async def export_tally(
     request: Request, context: Context, repo: Repository, from_date: date, to_date: date,
     branch_id: UUID | None = None, format: Literal["csv", "xml"] = "csv",

@@ -4,7 +4,8 @@ from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from sqlalchemy import URL
+from sqlalchemy import URL, make_url
+from sqlalchemy.exc import ArgumentError
 
 
 class Settings(BaseSettings):
@@ -13,6 +14,8 @@ class Settings(BaseSettings):
     app_env: Literal["development", "production"] = "development"
     allowed_origins: list[str] | None = None
     sentry_dsn: SecretStr = SecretStr("")
+    platform_admin_email: str = ""
+    platform_admin_password_hash: SecretStr = SecretStr("")
     encryption_key: SecretStr = SecretStr("")
     whatsapp_app_secret: SecretStr = SecretStr("")
     whatsapp_graph_version: str = Field(default="v27.0", pattern=r"^v[0-9]+\.[0-9]+$")
@@ -24,7 +27,8 @@ class Settings(BaseSettings):
     postgres_port: int = 5432
     postgres_db: str = "pharmacy"
     postgres_user: str = "pharmacy"
-    postgres_password: SecretStr
+    postgres_password: SecretStr = SecretStr("")
+    database_url_override: SecretStr = Field(default=SecretStr(""), validation_alias="DATABASE_URL")
     redis_url: str = Field(default="redis://redis:6379/0", repr=False)
     typesense_url: str = "http://typesense:8108"
     typesense_api_key: SecretStr
@@ -32,6 +36,10 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def enforce_deployment_settings(self):
+        if self.database_url_override.get_secret_value():
+            _ = self.database_url
+        elif not self.postgres_password:
+            raise ValueError("Set DATABASE_URL or POSTGRES_PASSWORD")
         production = self.app_env == "production"
         if self.allowed_origins is None:
             if production:
@@ -54,6 +62,7 @@ class Settings(BaseSettings):
                 raise ValueError("ALLOWED_ORIGINS entries must be HTTPS origins in production")
         if production and (
             self.postgres_password.get_secret_value() == "local-postgres-password"
+            or self.database_url.password == "local-postgres-password"
             or self.typesense_api_key.get_secret_value() == "local-typesense-key-change-me"
             or self.jwt_secret.get_secret_value() == "local-development-only-replace-with-a-random-secret"
         ):
@@ -62,6 +71,20 @@ class Settings(BaseSettings):
 
     @property
     def database_url(self) -> URL:
+        override = self.database_url_override.get_secret_value()
+        if override:
+            try:
+                url = make_url(override)
+            except (ArgumentError, ValueError):
+                raise ValueError("DATABASE_URL must be a PostgreSQL URL") from None
+            if url.drivername not in {"postgres", "postgresql", "postgresql+asyncpg"} or not url.database:
+                raise ValueError("DATABASE_URL must specify a PostgreSQL database")
+            if "sslmode" in url.query:
+                mode = url.query["sslmode"]
+                if "ssl" in url.query or mode not in {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}:
+                    raise ValueError("DATABASE_URL has invalid or conflicting SSL settings")
+                url = url.difference_update_query(["sslmode"]).update_query_dict({"ssl": mode})
+            return url.set(drivername="postgresql+asyncpg")
         return URL.create(
             "postgresql+asyncpg",
             username=self.postgres_user,

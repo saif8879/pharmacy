@@ -1,0 +1,12 @@
+{
+  "success": true,
+  "results": [
+    "Super Admin has a dedicated sign-in. Pharmacy owner credentials cannot open the registry.",
+    "The registry shows pharmacies across the platform, with status and registration date.",
+    "Search by pharmacy name or code. This recording uses a disposable QA pharmacy.",
+    "Suspension requires a reason. The change and reason are saved to the pharmacy audit log.",
+    "Suspended pharmacies appear in the status filter. The sample owner now receives HTTP 401.",
+    "Reactivation restores access. The sample owner now receives HTTP 200.",
+    "Signing out revokes the Super Admin session and returns to the sign-in screen."
+  ]
+}

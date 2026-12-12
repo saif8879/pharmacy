@@ -10,8 +10,39 @@ class Base(DeclarativeBase):
     pass
 
 
+class SubscriptionPlan(Base):
+    __tablename__ = "subscription_plans"
+    __table_args__ = (
+        CheckConstraint("monthly_price >= 0", name="ck_subscription_plans_price"),
+        CheckConstraint("max_branches BETWEEN 1 AND 10000", name="ck_subscription_plans_branches"),
+        CheckConstraint("max_users BETWEEN 1 AND 10000", name="ck_subscription_plans_users"),
+    )
+
+    id = mapped_column(UUID, primary_key=True, server_default=text("gen_random_uuid()"))
+    name = mapped_column(String(100), unique=True, nullable=False)
+    monthly_price = mapped_column(Numeric(12, 2), nullable=False)
+    max_branches = mapped_column(Integer, nullable=False)
+    max_users = mapped_column(Integer, nullable=False)
+    default_feature_flags = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    is_active = mapped_column(Boolean, nullable=False, server_default=text("TRUE"))
+
+
+subscription_status = ENUM("trial", "active", "past_due", "expired", name="subscription_status")
+
+
 class Tenant(Base):
     __tablename__ = "tenants"
+
+    feature_flags = mapped_column(
+        JSONB, nullable=False, server_default=text(
+            """'{"whatsapp_enabled": false, "bulk_import_enabled": true, "tally_export_enabled": true, "custom_fields_enabled": true, "max_branches": 5, "max_users": 20}'::jsonb""",
+        ),
+    )
+    suspended_reason = mapped_column(Text)
+    session_version = mapped_column(Integer, nullable=False, server_default=text("0"))
+    plan_id = mapped_column(UUID, ForeignKey("subscription_plans.id"), index=True)
+    subscription_status = mapped_column(subscription_status, nullable=False, server_default=text("'active'"))
+    subscription_ends_at = mapped_column(DateTime(timezone=True))
     __table_args__ = (UniqueConstraint("pharmcode"),)
 
     id = mapped_column(UUID, primary_key=True, server_default=text("gen_random_uuid()"))
@@ -32,6 +63,16 @@ class Tenant(Base):
         nullable=False,
         server_default=text("NOW()"),
     )
+
+
+class PlatformAdmin(Base):
+    __tablename__ = "platform_admins"
+
+    id = mapped_column(UUID, primary_key=True, server_default=text("gen_random_uuid()"))
+    email = mapped_column(String(255), unique=True, nullable=False)
+    password_hash = mapped_column(Text, nullable=False)
+    is_active = mapped_column(Boolean, nullable=False, server_default=text("TRUE"))
+    created_at = mapped_column(DateTime(timezone=True), nullable=False, server_default=text("NOW()"))
 
 
 class TenantWhatsAppConfig(Base):
@@ -627,7 +668,8 @@ class AuditLog(Base):
     )
 
     id = mapped_column(UUID, primary_key=True, server_default=text("gen_random_uuid()"))
-    tenant_id = mapped_column(UUID, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    tenant_id = mapped_column(UUID, ForeignKey("tenants.id", ondelete="CASCADE"))
+    platform_admin_id = mapped_column(UUID, ForeignKey("platform_admins.id"))
     user_id = mapped_column(UUID, ForeignKey("users.id"))
     actor_type = mapped_column(String(30), nullable=False, server_default=text("'user'"))
     action = mapped_column(String(100), nullable=False)

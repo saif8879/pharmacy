@@ -33,3 +33,20 @@ async def record_audit_log(
         ip_address=address,
     ))
     await repo.session.flush()
+
+
+async def record_platform_audit(
+    session, request, actor, action, *, tenant_id=None, before=None, after=None, entity_type=None, entity_id=None,
+):
+    address = None
+    if request.client:
+        try:
+            address = ip_address(request.client.host)
+        except ValueError:
+            pass
+    session.add(AuditLog(
+        tenant_id=tenant_id, platform_admin_id=actor.id, actor_type="platform_admin", action=action,
+        entity_type=entity_type or ("tenant" if tenant_id else "platform"), entity_id=entity_id or tenant_id or actor.id,
+        old_values=jsonable_encoder(before), new_values=jsonable_encoder(after), ip_address=address,
+    ))
+    await session.flush()

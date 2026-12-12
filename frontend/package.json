@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build"
+    "build": "tsc --noEmit && vite build",
+    "test:e2e": "tsc --noEmit -p tsconfig.e2e.json && playwright test"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.83.0",
@@ -16,6 +17,7 @@
     "recharts": "^3.11.3"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.0",
     "@types/jsbarcode": "^3.11.4",
     "@types/node": "^22.0.0",
     "@types/react": "^19.1.0",

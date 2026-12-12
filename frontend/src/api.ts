@@ -9,27 +9,44 @@ export type Row = Record<string, unknown>
 export type RecordRow = Row & { id: string; custom_fields?: Custom }
 export type Page<T> = { items: T[]; total: number; limit: number; offset: number }
 export type Branch = RecordRow & { name: string; is_active: boolean }
+export type FeatureFlags = {
+  whatsapp_enabled: boolean; bulk_import_enabled: boolean; tally_export_enabled: boolean;
+  custom_fields_enabled: boolean; max_branches: number; max_users: number;
+}
+export type SubscriptionStatus = 'trial' | 'active' | 'past_due' | 'expired'
 export type Profile = {
   user: { id: string; full_name: string; email: string; role: Role; branch_id: string | null }
   tenant: { id: string; pharmcode: string; name: string; gst_number: string | null; address: string | null; owner_contact: string | null; settings: Row }
   branches: Branch[]
   active_branch_id: string | null
+  feature_flags: FeatureFlags
+  whatsapp_enabled: boolean
+  subscription_status: SubscriptionStatus
+  subscription_ends_at: string | null
+  support_mode: boolean
 }
 
 type Tokens = { access_token: string; refresh_token: string }
-type Auth = { tokens: Tokens; branch?: string; scope: string }
+export type SupportGrant = { access_token: string; expires_at: string; pharmcode: string }
+type Auth = {
+  tokens: Pick<Tokens, 'access_token'> & Partial<Tokens>; branch?: string; scope: string;
+  support?: { expiresAt: string; returnTo: string };
+}
 const storageKey = 'pharmacy.session'
 let auth: Auth | null = null
+let priorTenantSession: Auth | null = null
 try { auth = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null') as Auth | null } catch { /* storage unavailable */ }
 const listeners = new Set<() => void>()
 export const queryClient = new QueryClient({ defaultOptions: { queries: { staleTime: 15_000, retry: false } } })
 
 function publish(value: Auth | null) {
   auth = value
-  try {
-    if (value) sessionStorage.setItem(storageKey, JSON.stringify(value))
-    else sessionStorage.removeItem(storageKey)
-  } catch { /* in-memory session remains usable */ }
+  if (!value?.support) {
+    try {
+      if (value) sessionStorage.setItem(storageKey, JSON.stringify(value))
+      else sessionStorage.removeItem(storageKey)
+    } catch { /* in-memory session remains usable */ }
+  }
   listeners.forEach(listener => listener())
 }
 
@@ -41,12 +58,31 @@ export function useAuth() {
 }
 
 export function signIn(tokens: Tokens) {
+  if (auth?.support) endSupport()
   queryClient.clear()
   publish({ tokens, scope: crypto.randomUUID() })
 }
 
 export function switchBranch(branch?: string) {
   if (auth) publish({ ...auth, branch })
+}
+
+export function beginSupport(grant: SupportGrant, returnTo: string) {
+  if (auth?.support) endSupport()
+  priorTenantSession = auth
+  publish({ tokens: { access_token: grant.access_token }, scope: crypto.randomUUID(),
+    support: { expiresAt: grant.expires_at, returnTo } })
+}
+
+export function endSupport() {
+  const snapshot = auth
+  if (!snapshot?.support) return
+  publish(priorTenantSession)
+  priorTenantSession = null
+  queryClient.removeQueries({ queryKey: ['api', snapshot.scope] })
+  void fetch('/api/v1/auth/support/exit', { method: 'POST', keepalive: true,
+    headers: { Authorization: `Bearer ${snapshot.tokens.access_token}` },
+  }).catch(() => {})
 }
 
 export class ApiError extends Error {
@@ -74,6 +110,7 @@ function errorText(value: unknown): string {
 
 let refresh: { scope: string; promise: Promise<boolean> } | undefined
 async function renew(snapshot: Auth) {
+  if (!snapshot.tokens.refresh_token) return false
   if (auth?.scope !== snapshot.scope) return false
   if (auth.tokens.access_token !== snapshot.tokens.access_token) return true
   if (refresh?.scope === snapshot.scope) return refresh.promise
@@ -100,13 +137,14 @@ async function renew(snapshot: Auth) {
   return promise
 }
 
-type Options = { method?: string; body?: unknown; signal?: AbortSignal; anonymous?: boolean; branch?: string }
+type Options = { method?: string; body?: unknown; signal?: AbortSignal; anonymous?: boolean; branch?: string; scope?: string }
 async function responseFor(path: string, options: Options = {}): Promise<Response> {
   const snapshot = options.anonymous ? null : auth
+  if (options.scope && snapshot?.scope !== options.scope) throw new ApiError(401, 'This session has ended.')
   const branch = options.branch ?? snapshot?.branch
   const multipart = options.body instanceof FormData ? options.body : undefined
-  const send = (tokens?: Tokens) => fetch(`/api/v1${path}`, {
-    method: options.method ?? 'GET', signal: options.signal,
+  const send = (tokens?: Auth['tokens']) => fetch(`/api/v1${path}`, {
+    method: options.method ?? 'GET', signal: options.signal, cache: snapshot?.support ? 'no-store' : undefined,
     headers: {
       ...(options.body === undefined || multipart ? {} : { 'Content-Type': 'application/json' }),
       ...(tokens ? { Authorization: `Bearer ${tokens.access_token}` } : {}),
@@ -134,7 +172,7 @@ export function useApi<T>(path: string | null, staleTime?: number, refetchInterv
   const session = useAuth()
   return useQuery({
     queryKey: ['api', session?.scope, session?.branch, path],
-    queryFn: ({ signal }) => api<T>(path!, { signal, branch: session?.branch }),
+    queryFn: ({ signal }) => api<T>(path!, { signal, branch: session?.branch, scope: session?.scope }),
     enabled: !!path && !!session, staleTime, refetchInterval,
   })
 }
@@ -143,12 +181,13 @@ type Command = { path: string; method?: string; body?: unknown }
 export function useWrite<T = RecordRow>() {
   const session = useAuth()
   return useMutation({
-    mutationFn: ({ path, method = 'POST', body }: Command) => api<T>(path, { method, body, branch: session?.branch }),
+    mutationFn: ({ path, method = 'POST', body }: Command) => api<T>(path, { method, body, branch: session?.branch, scope: session?.scope }),
     onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ['api', session?.scope] }) },
   })
 }
 
 export async function logout() {
+  if (auth?.support) { endSupport(); return }
   if (refresh?.scope === auth?.scope) await refresh?.promise.catch(() => false)
   const snapshot = auth
   if (!snapshot) return
@@ -157,6 +196,10 @@ export async function logout() {
   } finally {
     if (auth?.scope === snapshot.scope) { publish(null); queryClient.clear() }
   }
+}
+
+export function isReadOnly(profile: Profile) {
+  return profile.support_mode || profile.subscription_status === 'expired'
 }
 
 export function pathWith(path: string, params: Record<string, string | number | boolean | null | undefined>) {

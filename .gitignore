@@ -1,4 +1,5 @@
 .env
+.env.prod
 .venv/
 __pycache__/
 .pytest_cache/
@@ -6,3 +7,5 @@ node_modules/
 dist/
 *.tsbuildinfo
 /backups/
+/frontend/playwright-report/
+/frontend/test-results/

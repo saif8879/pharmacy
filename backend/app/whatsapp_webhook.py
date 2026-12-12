@@ -13,10 +13,12 @@ from sqlalchemy import func, select
 from app.audit import record_audit_log
 from app.custom_fields import validate_custom_fields
 from app.dependencies import default_branch
+from app.features import tenant_features
 from app.models import AuditLog, Customer, CustomerFamilyMember, ItemBatch, Sale, SaleItem, Tenant, TenantWhatsAppConfig
 from app.repository import TenantRepository
 from app.sales import stage_sale
 from app.search_routes import medicine_results
+from app.subscriptions import effective_subscription_status
 from app.transaction_schemas import SaleCreate, SaleLineInput
 from app.transactions import commit
 from app.whatsapp_client import WhatsAppClient, WhatsAppDeliveryError, WhatsAppUnavailable, token_digest
@@ -52,7 +54,9 @@ async def verify_webhook(
         # Meta verifies this callback before routing any event to a tenant.
         config = await session.scalar(select(TenantWhatsAppConfig).join(
             Tenant, Tenant.id == TenantWhatsAppConfig.tenant_id,
-        ).where(Tenant.is_active, TenantWhatsAppConfig.is_enabled, TenantWhatsAppConfig.verify_token == token_digest(token)))
+        ).where(Tenant.is_active, TenantWhatsAppConfig.is_enabled,
+                Tenant.feature_flags["whatsapp_enabled"].as_boolean().is_(True),
+                TenantWhatsAppConfig.verify_token == token_digest(token)))
     if config is None:
         raise HTTPException(403, "Webhook verification failed")
     return PlainTextResponse(challenge)
@@ -194,6 +198,8 @@ async def route_message(repo, request, tenant, patient, body):
             lines.append(f"{row['brand_name']}: {state}")
         return "\n".join(lines) if lines else "I couldn't find that medicine at this pharmacy."
     if (command == "order" and term) or command == "refill":
+        if effective_subscription_status(tenant) == "expired":
+            return "This pharmacy cannot receive new orders right now. Please contact the pharmacy."
         return await order_draft(repo, request, branch, patient, term, prior=not term)
     return HELP
 
@@ -216,7 +222,8 @@ async def process_event(request, waba, phone, identifier, digits, name, body):
         try:
             tenant = await repo.get(Tenant, config.tenant_id, lock=True)
             await session.refresh(config)
-            if tenant is None or not tenant.is_active or not config.is_enabled or config.phone_number_id != phone or config.waba_id != waba:
+            if (tenant is None or not tenant.is_active or not tenant_features(tenant)["whatsapp_enabled"]
+                    or not config.is_enabled or config.phone_number_id != phone or config.waba_id != waba):
                 await state.redis.eval(UNLOCK, 1, key, lock)
                 return
             receipt = uuid5(NAMESPACE_URL, f"whatsapp:{identifier}")

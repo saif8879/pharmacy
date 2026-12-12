@@ -41,7 +41,7 @@ export function Reports({ profile }: { profile: Profile }) {
   return <div className="stack">
     <PageTitle title="Reports" description="Review branch performance, stock and accounts.">
       <Button onClick={() => void exportFile(pathWith(`/reports/${current.id}`, { ...params, format: 'csv' }), `${current.id}.csv`)} disabled={pending || invalid}><Download size={17} /> Export CSV</Button>
-      {can(profile.user.role, roles.finances) && <div className="actions"><select className="input toolbar-input" aria-label="Tally file format" value={tally} onChange={event => setTally(event.target.value === 'csv' ? 'csv' : 'xml')}><option value="xml">XML</option><option value="csv">CSV</option></select>
+      {profile.feature_flags.tally_export_enabled && can(profile.user.role, roles.finances) && <div className="actions"><select className="input toolbar-input" aria-label="Tally file format" value={tally} onChange={event => setTally(event.target.value === 'csv' ? 'csv' : 'xml')}><option value="xml">XML</option><option value="csv">CSV</option></select>
         <Button variant="primary" disabled={pending || invalid || (!!from && !to && from > today())} onClick={() => void exportFile(pathWith('/exports/tally', {
           format: tally, branch_id: branch, from_date: from || to || today(), to_date: to || today(),
         }), `tally.${tally}`)}><FileSpreadsheet size={17} /> Export for Tally</Button></div>}

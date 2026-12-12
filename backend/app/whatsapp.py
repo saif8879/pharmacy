@@ -6,7 +6,7 @@ from pydantic import Field, model_validator
 
 from app.audit import record_audit_log
 from app.custom_fields import validate_custom_fields
-from app.dependencies import Repository, TenantContext, require_roles
+from app.dependencies import Repository, TenantContext, require_feature, require_roles
 from app.master_schemas import FamilyCreate
 from app.masters import apply_changes, family_query, master_data
 from app.models import Customer, CustomerFamilyMember, Sale
@@ -17,7 +17,8 @@ from app.search_routes import QueryText, SearchLimit, medicine_results
 from app.transaction_schemas import SaleCreate, SaleLineInput
 from app.transactions import branch_id_for, commit, lock_branch
 
-router = APIRouter(prefix="/api/v1/integrations/whatsapp", tags=["WhatsApp integration"])
+router = APIRouter(prefix="/api/v1/integrations/whatsapp", tags=["WhatsApp integration"],
+                   dependencies=[Depends(require_feature("whatsapp_enabled"))])
 WhatsAppActor = Annotated[TenantContext, Depends(require_roles("owner_admin", "pharmacist"))]
 PhoneQuery = Annotated[ShortText, Query()]
 

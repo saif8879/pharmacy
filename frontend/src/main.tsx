@@ -6,13 +6,14 @@ import {
   PackagePlus, Plus, ReceiptText, Search, Settings2, ShoppingBag, UsersRound,
 } from 'lucide-react'
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
-import { can, label, logout, pathWith, queryClient, roles, switchBranch, useApi, useAuth, type Profile, type Role, type Row } from './api'
+import { can, isReadOnly, label, logout, pathWith, queryClient, roles, switchBranch, useApi, useAuth, type Profile, type Role, type Row } from './api'
 import { Brand, Entry } from './auth-screen'
 import { Dashboard } from './dashboard'
 import { Directory } from './directories'
 import { Inventory } from './inventory'
 import { NotificationBell } from './notifications'
 import { Purchases } from './purchases'
+import { PlatformConsole } from './platform-console'
 import { Reports } from './reports'
 import { Sales } from './sales'
 import { Settings } from './settings'
@@ -32,7 +33,8 @@ const nav = [
 ] as const
 
 function Allowed({ role, roles: allowed, children }: { role: Role; roles: readonly Role[]; children: ReactNode }) {
-  return can(role, allowed) ? children : <section className="panel"><ErrorLine error={new Error('Your role does not have access to this page.')} /></section>
+  const { pharmcode } = useParams()
+  return can(role, allowed) ? children : <Navigate replace to={`/${pharmcode}`} />
 }
 
 function Navigation({ profile, onNavigate }: { profile: Profile; onNavigate?: () => void }) {
@@ -44,14 +46,25 @@ function Navigation({ profile, onNavigate }: { profile: Profile; onNavigate?: ()
 
 function Workspace() {
   const session = useAuth()
-  const me = useApi<Profile>(session ? '/auth/me' : null)
+  const me = useApi<Profile>(session ? '/auth/me' : null, 15_000, 60_000)
   const slug = useParams().pharmcode
   const location = useLocation()
+  const navigate = useNavigate()
+  const support = session?.support
+  useEffect(() => {
+    if (!support) return
+    const timer = window.setTimeout(() => navigate(support.returnTo, { replace: true }), Math.max(0, Date.parse(support.expiresAt) - Date.now()))
+    return () => window.clearTimeout(timer)
+  }, [support, navigate])
   if (!session) return <Navigate replace to={pathWith('/login', { tenant: slug })} />
-  if (me.isPending) return <main className="center-screen"><Loading label="Loading your workspace…" /></main>
+  if (me.isPending) return <main className="center-screen"><div className="stack">
+    {session.support && <SupportBanner />}
+    <Loading label="Loading your workspace…" />
+  </div></main>
   if (me.error || !me.data) return <main className="center-screen"><div className="panel stack"><Brand /><ErrorLine error={me.error} />
+    {session.support && <SupportBanner />}
     <Button onClick={() => { if (session.branch) switchBranch(); else void me.refetch() }}>{session.branch ? 'Reset branch selection' : 'Try again'}</Button>
-    <Button onClick={() => void logout().catch(() => {})}>Sign out</Button></div></main>
+    {!session.support && <Button onClick={() => void logout().catch(() => {})}>Sign out</Button>}</div></main>
   const profile = me.data
   if (slug !== profile.tenant.pharmcode) return <Navigate replace to={`/${profile.tenant.pharmcode}`} />
   const role = profile.user.role
@@ -59,7 +72,7 @@ function Workspace() {
   return <Shell profile={profile}><Routes location={location} key={key}>
     <Route index element={<Dashboard profile={profile} />} />
     <Route path="sales" element={<Allowed role={role} roles={roles.sales}><Sales profile={profile} /></Allowed>} />
-    <Route path="purchases" element={<Allowed role={role} roles={roles.purchases}><Purchases branchId={profile.active_branch_id} /></Allowed>} />
+    <Route path="purchases" element={<Allowed role={role} roles={roles.purchases}><Purchases branchId={profile.active_branch_id} readOnly={isReadOnly(profile)} /></Allowed>} />
     <Route path="inventory" element={<Inventory profile={profile} />} />
     <Route path="customers" element={<Allowed role={role} roles={[...roles.sales, 'accountant']}><Directory key="customer" kind="customer" profile={profile} /></Allowed>} />
     <Route path="suppliers" element={<Allowed role={role} roles={[...roles.purchases, 'accountant']}><Directory key="supplier" kind="supplier" profile={profile} /></Allowed>} />
@@ -70,11 +83,21 @@ function Workspace() {
   </Routes></Shell>
 }
 
+function SupportBanner() {
+  const navigate = useNavigate()
+  const session = useAuth()
+  return <div role="status" className="flex flex-wrap items-center justify-between gap-3 bg-brand-deep px-4 py-3 text-white">
+    <strong>Support mode · Read-only owner view</strong>
+    <Button onClick={() => navigate(session?.support?.returnTo ?? '/super-admin', { replace: true })}>Exit Support Mode</Button>
+  </div>
+}
+
 function Shell({ profile, children }: { profile: Profile; children: ReactNode }) {
   const [overlay, setOverlay] = useState<'search' | 'menu'>()
   const navigate = useNavigate()
   const root = `/${profile.tenant.pharmcode}`
   const role = profile.user.role
+  const readOnly = isReadOnly(profile)
   useEffect(() => {
     function handle(event: globalThis.KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
@@ -96,6 +119,10 @@ function Shell({ profile, children }: { profile: Profile; children: ReactNode })
       <div className="sidebar-foot"><span className="status-dot" /><span>{profile.tenant.name}</span></div>
     </aside>
     <div className="app-column">
+      {profile.support_mode && <SupportBanner />}
+      {profile.subscription_status === 'expired' && <p role="status" className="border-l-4 border-[#EA580C] bg-orange-50 px-4 py-3 text-sm text-ink">
+        <strong>Subscription expired.</strong> This workspace is read-only. Reports and exports are available.
+      </p>}
       <header className="topbar">
         <Button className="mobile-menu" variant="quiet" aria-label="Open navigation" onClick={() => setOverlay('menu')}><Menu size={22} /></Button>
         <div className="branch-control">
@@ -106,13 +133,13 @@ function Shell({ profile, children }: { profile: Profile; children: ReactNode })
         </div>
         <button className="global-search" aria-label="Open global search" type="button" onClick={() => setOverlay('search')}><Search size={18} /><span>Search anything…</span><kbd>Ctrl K</kbd></button>
         <div className="top-actions">
-          {can(role, roles.sales) && <Link className="button button-primary top-quick" to={`${root}/sales`}><Plus size={17} /> New sale</Link>}
-          {can(role, roles.purchases) && <Link className="button button-secondary top-quick purchase-action" to={`${root}/purchases`}><PackagePlus size={17} /> New purchase</Link>}
-          <NotificationBell key={profile.active_branch_id} root={root} activeBranch={profile.active_branch_id} />
+          {!readOnly && can(role, roles.sales) && <Link className="button button-primary top-quick" to={`${root}/sales`}><Plus size={17} /> New sale</Link>}
+          {!readOnly && can(role, roles.purchases) && <Link className="button button-secondary top-quick purchase-action" to={`${root}/purchases`}><PackagePlus size={17} /> New purchase</Link>}
+          {!readOnly && <NotificationBell key={profile.active_branch_id} root={root} activeBranch={profile.active_branch_id} />}
           <details className="user-menu"><summary aria-label="User profile menu"><span className="avatar">{profile.user.full_name.trim().slice(0, 1).toUpperCase()}</span><span className="user-meta"><strong>{profile.user.full_name}</strong><small>{label(role)}</small></span><ChevronDown size={14} className="user-meta" /></summary>
             <div className="user-popover"><div className="menu-account"><strong>{profile.user.full_name}</strong><small>{profile.user.email}</small></div>
-              {role === 'owner_admin' && <Button variant="quiet" onClick={() => void exit()}><ArrowDownUp size={16} /> Switch pharmacy</Button>}
-              <Button variant="quiet" onClick={() => void exit()}><LogOut size={16} /> Sign out</Button></div>
+              {role === 'owner_admin' && !profile.support_mode && <Button variant="quiet" onClick={() => void exit()}><ArrowDownUp size={16} /> Switch pharmacy</Button>}
+              {!profile.support_mode && <Button variant="quiet" onClick={() => void exit()}><LogOut size={16} /> Sign out</Button>}</div>
           </details>
         </div>
       </header>
@@ -162,6 +189,8 @@ createRoot(document.getElementById('root')!).render(
     <Route path="/" element={<Home />} />
     <Route path="/login" element={<Entry key="login" />} />
     <Route path="/signup" element={<Entry key="signup" signup />} />
+    <Route path="/super-admin/*" element={<PlatformConsole />} />
+    <Route path="/platform-admin" element={<Navigate replace to="/super-admin" />} />
     <Route path="/:pharmcode/*" element={<Workspace />} />
   </Routes></BrowserRouter></QueryClientProvider></StrictMode>,
 )

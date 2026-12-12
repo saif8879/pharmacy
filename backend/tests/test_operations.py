@@ -26,6 +26,20 @@ def production(**options):
     return Settings(**SECRETS, app_env="production", **options)
 
 
+def test_database_url_normalizes_async_driver_and_ssl_without_leaking_credentials(monkeypatch):
+    monkeypatch.setenv("DATABASE_URL", "postgresql://owner:db%40secret@db.example.test/pharmacy?sslmode=require")
+    config = Settings(**SECRETS)
+    assert config.database_url.drivername == "postgresql+asyncpg"
+    assert config.database_url.password == "db@secret"
+    assert config.database_url.query == {"ssl": "require"}
+    assert "db@secret" not in repr(config)
+
+    monkeypatch.setenv("DATABASE_URL", "sqlite:///db-secret")
+    with pytest.raises(ValidationError) as error:
+        Settings(**SECRETS)
+    assert "db-secret" not in str(error.value)
+
+
 @pytest.mark.parametrize("origins", [None, [], ["*"], ["http://example.test"], ["https://example.test/path"],
                                      ["https://user:secret@example.test"]])
 def test_production_origin_validation(origins):

@@ -102,6 +102,49 @@ Demo product labels, patient details, GST rates, and prices are fictional.
 
 ## Verify the stack
 
+### Super Admin console
+
+Open [Super Admin sign-in](http://localhost:5173/super-admin/login). The development
+seed creates `superadmin@pharmacycloud.in` with password
+`PharmacyPlatformDemo!2026`. Set `PHARMACY_DEMO_PLATFORM_PASSWORD` before the
+initial development seed to choose a different password.
+
+For production, set `PLATFORM_ADMIN_EMAIL` and
+`PLATFORM_ADMIN_PASSWORD_HASH` to provision a dedicated operator at backend startup.
+Generate an Argon2 hash in the running backend from a unique password. The command
+prompts privately for the password and prints its hash.
+
+```sh
+docker compose exec backend python -c "from getpass import getpass; from app.security import PASSWORDS; print(PASSWORDS.hash(getpass('Platform administrator password: ')))"
+```
+
+Set the email and place the full hash inside **single quotes** in the private
+`.env` file so Compose preserves the dollar signs. Recreate the backend and
+rebuild the frontend with `docker compose up -d --build`. Rotate the password by
+replacing the hash and recreating the backend. Existing platform sessions are
+invalidated after the configuration change.
+
+Super Admin can onboard a pharmacy, manage its feature flags and active user
+and branch limits, and configure its WhatsApp connection. Suspending a pharmacy
+revokes its sessions and blocks tenant access and authentication until
+reactivation. A suspension reason is optional and recorded in the audit log.
+Reactivated staff sign in again.
+
+The **Plans** page manages tiers. Assign a plan from a pharmacy's **Subscription**
+card to apply its default features and limits. Edits to a plan apply on future
+assignments. Review individual pharmacy overrides under **Feature flags**.
+Branches count toward the limit even when inactive. Only active users count
+toward the user limit. An expired status or a passed expiry date puts the
+workspace in read-only mode while keeping reports and exports available.
+
+The development seed adds Starter, Growth, and Enterprise. MediCare Mumbai gets
+Growth and Wellness Pune gets Starter on their first plan assignment.
+**Login as Support (Impersonate)** opens a 15-minute, read-only session. The
+operator and reason are recorded in the pharmacy's audit log. **Exit Support
+Mode** revokes the session and returns to the pharmacy's Super Admin page.
+
+### Automated checks
+
 ```sh
 docker compose exec backend alembic check
 docker compose exec -e PHARMACY_LIVE_TESTS=1 backend pytest -W error
@@ -110,6 +153,21 @@ docker compose exec frontend npm run build
 
 The live test switch enables the database, Redis, Typesense, and seed integration
 checks. Tests create temporary tenants separate from the two demo accounts.
+
+Run the browser journeys against a disposable local or staging stack with the
+demo seed loaded. The suite creates purchases, held bills, completed sales,
+and inventory records in the demo tenant.
+
+```sh
+cd frontend
+npm ci
+npx playwright install chromium
+npm run test:e2e
+```
+
+`E2E_BASE_URL` defaults to `http://localhost:5173`. Set it to the HTTPS staging URL
+or the localhost proxy URL for a production-style Compose test stack.
+Set `E2E_DEMO_PASSWORD` when the demo was seeded with a different password.
 
 For startup failures, check the individual services:
 

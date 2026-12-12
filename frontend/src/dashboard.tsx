@@ -1,7 +1,7 @@
 import { lazy, Suspense, useState } from 'react'
 import { ArrowRight, ArrowUpRight, Boxes, CalendarClock, CreditCard, PackagePlus, ReceiptText, TrendingUp, Wallet } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import { can, label, localDate, money, roles, useApi, type Page, type Profile, type Row } from './api'
+import { can, isReadOnly, label, localDate, money, roles, useApi, type Page, type Profile, type Row } from './api'
 import { asRows, asText, Badge, Button, Empty, ErrorLine, Loading, moneyColumn, PageTitle, Table } from './ui'
 
 const SalesChart = lazy(() => import('./sales-chart'))
@@ -23,8 +23,8 @@ export function Dashboard({ profile }: { profile: Profile }) {
   const root = `/${profile.tenant.pharmcode}`
   const branch = profile.branches.find(row => row.id === profile.active_branch_id)
   const actions = [
-    { title: 'Start new sale', to: '/sales', icon: ReceiptText, visible: can(profile.user.role, roles.sales) },
-    { title: 'Receive purchase', to: '/purchases', icon: PackagePlus, visible: can(profile.user.role, roles.purchases) },
+    { title: 'Start new sale', to: '/sales', icon: ReceiptText, visible: !isReadOnly(profile) && can(profile.user.role, roles.sales) },
+    { title: 'Receive purchase', to: '/purchases', icon: PackagePlus, visible: !isReadOnly(profile) && can(profile.user.role, roles.purchases) },
     { title: 'Check inventory', to: '/inventory', icon: Boxes, visible: true },
     { title: 'View low stock', to: '/inventory?view=low', icon: TrendingUp, visible: true },
     { title: 'View near expiry', to: '/inventory?view=expiry', icon: CalendarClock, visible: true },

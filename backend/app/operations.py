@@ -74,6 +74,8 @@ def limit_bucket(scope, config):
     path = scope["path"].rstrip("/")
     client = scope.get("client")
     address = client[0] if client else "unknown"
+    if path == "/api/v1/super-admin/auth/login" and scope["method"] == "POST":
+        return f"platform-login:ip:{address}", config.rate_limit_login
     if path in {"/api/v1/auth/login", "/api/v1/auth/signup"} and scope["method"] == "POST":
         action = path.rsplit("/", 1)[-1]
         maximum = config.rate_limit_login if action == "login" else config.rate_limit_signup

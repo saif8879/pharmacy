@@ -19,6 +19,7 @@ from app.settings import Settings
 from test_phase2 import BASE, PASSWORD, api, auth, checked, signup, staff_create
 from test_phase3 import SearchTransport
 from test_phase4 import catalog, create_master, payment, purchase_data, stock, transactions_api
+from test_platform_admin import ROOT, platform_session
 
 LIVE = os.getenv("PHARMACY_LIVE_TESTS") == "1"
 pytestmark = pytest.mark.skipif(
@@ -138,9 +139,14 @@ def test_whatsapp_tenant_isolation_audit_and_held_draft():
             typesense = TypesenseClient(http)
             if LIVE:
                 await typesense.initialize()
-            async with api(typesense) as (client, slugs, _, sessions, _):
+            async with api(typesense) as (client, slugs, _, sessions, _), platform_session(client, sessions) as platform:
                 a, profile = await signup(client, slugs[0])
-                b, _ = await signup(client, slugs[1])
+                b, other = await signup(client, slugs[1])
+                for current in (profile, other):
+                    checked(await client.patch(
+                        f"{ROOT}/tenants/{current['tenant']['id']}/features",
+                        headers=platform, json={"whatsapp_enabled": True},
+                    ), 200)
                 a, b = auth(a), auth(b)
                 tenant_id = UUID(profile["tenant"]["id"])
                 whatsapp = f"{BASE}/integrations/whatsapp"

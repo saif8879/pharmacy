@@ -8,9 +8,11 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models import Branch, Tenant, User
+from app.features import disabled_pharmacy, tenant_features
 from app.repository import TenantRepository
 from app.schemas import ROLES
-from app.security import TokenClaims, decode_token, unauthorized
+from app.security import TokenClaims, decode_token, unauthorized, verify_support_session
+from app.subscriptions import EXPIRED_MESSAGE, effective_subscription_status
 
 
 async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
@@ -27,6 +29,11 @@ class TenantContext:
     tenant: Tenant
     user: User
     branch_id: UUID | None
+    support_mode: bool = False
+
+    @property
+    def subscription_expired(self) -> bool:
+        return effective_subscription_status(self.tenant) == "expired"
 
     @property
     def tenant_id(self) -> UUID:
@@ -41,11 +48,15 @@ class TenantContext:
         return self.user.role
 
 
-async def active_identity(session: AsyncSession, claims: TokenClaims) -> tuple[Tenant, User]:
+async def active_identity(session: AsyncSession, claims: TokenClaims, *, lock: bool = False) -> tuple[Tenant, User]:
     repo = TenantRepository(session, claims.tenant_id)
-    tenant = await repo.get(Tenant, claims.tenant_id)
+    tenant = await repo.get(Tenant, claims.tenant_id, lock=lock)
     user = await repo.get(User, claims.sub)
-    if tenant is None or user is None or not tenant.is_active or not user.is_active:
+    if tenant is None or user is None or not user.is_active:
+        raise unauthorized()
+    if not tenant.is_active:
+        raise disabled_pharmacy()
+    if claims.session_version != tenant.session_version:
         raise unauthorized()
     return tenant, user
 
@@ -77,10 +88,15 @@ async def get_current_context(
     if credentials is None:
         raise unauthorized()
     config = request.app.state.config
-    claims = decode_token(credentials.credentials, "access", config)
+    claims = decode_token(credentials.credentials, "access", config, allow_support=True)
     tenant, user = await active_identity(session, claims)
+    support_mode = claims.kind == "support"
+    if support_mode:
+        await verify_support_session(request, session, claims)
+        if user.role != "owner_admin":
+            raise unauthorized()
     request.state.tenant_id = str(tenant.id)
-    request.state.user_id = str(user.id)
+    request.state.user_id = str(claims.platform_admin_id if support_mode else user.id)
     repo = TenantRepository(session, tenant.id)
 
     if user.role != "owner_admin" and user.branch_id is None:
@@ -95,7 +111,13 @@ async def get_current_context(
         branch = await session.scalar(accessible_branches(repo, user).where(Branch.id == selected))
         if branch is None:
             raise HTTPException(403, "Branch access denied")
-    return TenantContext(tenant, user, branch.id if branch else None)
+    context = TenantContext(tenant, user, branch.id if branch else None, support_mode)
+    if request.method not in {"GET", "HEAD", "OPTIONS"}:
+        if support_mode:
+            raise HTTPException(403, "Support mode is read-only")
+        if context.subscription_expired:
+            raise HTTPException(403, EXPIRED_MESSAGE)
+    return context
 
 
 Context = Annotated[TenantContext, Depends(get_current_context)]
@@ -114,6 +136,14 @@ def require_roles(*roles: str):
 
 
 Owner = Annotated[TenantContext, Depends(require_roles("owner_admin"))]
+
+
+def require_feature(key: str):
+    def authorize(context: Context) -> None:
+        if not tenant_features(context.tenant)[key]:
+            raise HTTPException(403, "This feature is disabled for this pharmacy")
+
+    return authorize
 
 
 def tenant_repository(session: Session, context: Context) -> TenantRepository:

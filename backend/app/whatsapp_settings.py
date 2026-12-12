@@ -2,22 +2,26 @@ from datetime import datetime, timedelta
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import Field, SecretStr, StringConstraints
 from redis.exceptions import RedisError
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 
-from app.audit import record_audit_log
-from app.dependencies import Owner, Repository
+from app.audit import record_platform_audit
+from app.dependencies import Session
+from app.features import require_whatsapp_feature
 from app.models import Customer, Sale, Tenant, TenantWhatsAppConfig
 from app.report_data import ReportScope, tenant_zone
+from app.platform_security import SuperAdmin
+from app.repository import TenantRepository
 from app.schemas import Input
 from app.transactions import commit
 from app.whatsapp_client import WhatsAppClient, WhatsAppDeliveryError, WhatsAppUnavailable, cipher, token_digest
 from app.whatsapp_queue import enqueue
 
-router = APIRouter(prefix="/api/v1/settings/whatsapp", tags=["WhatsApp settings"])
+router = APIRouter(prefix="/api/v1/super-admin/tenants/{tenant_id}/whatsapp", tags=["WhatsApp settings"])
+legacy_router = APIRouter(prefix="/api/v1/settings/whatsapp", include_in_schema=False)
 GraphID = Annotated[str, StringConstraints(pattern=r"^[0-9]{1,32}$")]
 Template = Annotated[str, StringConstraints(pattern=r"^[a-z0-9_]{1,100}$")]
 Language = Annotated[str, StringConstraints(pattern=r"^[a-z]{2,3}(?:_[A-Z]{2})?$")]
@@ -62,9 +66,10 @@ def public_config(row):
 
 
 async def enabled_config(repo):
+    await require_whatsapp_feature(repo)
     config = await repo.session.scalar(repo.select(TenantWhatsAppConfig).where(TenantWhatsAppConfig.is_enabled))
     if config is None:
-        raise HTTPException(409, "Enable WhatsApp in pharmacy settings first")
+        raise HTTPException(403, "WhatsApp is disabled for this pharmacy")
     return config
 
 
@@ -76,18 +81,39 @@ def delivery_error(error):
     return HTTPException(502, "WhatsApp could not confirm the delivery request")
 
 
+async def whatsapp_repository(tenant_id: UUID, session: Session) -> TenantRepository:
+    repo = TenantRepository(session, tenant_id)
+    if await repo.get(Tenant, tenant_id) is None:
+        raise HTTPException(404, "Pharmacy not found")
+    return repo
+
+
+WhatsAppRepository = Annotated[TenantRepository, Depends(whatsapp_repository)]
+
+
+@legacy_router.api_route("", methods=["GET", "PUT"])
+@legacy_router.post("/test")
+@legacy_router.post("/reminders")
+async def retired_settings(actor: SuperAdmin):
+    raise HTTPException(410, "Use the tenant WhatsApp settings in Super Admin")
+
+
 @router.get("")
-async def read_settings(owner: Owner, repo: Repository):
-    return public_config(await repo.session.scalar(repo.select(TenantWhatsAppConfig)))
+async def read_settings(request: Request, actor: SuperAdmin, repo: WhatsAppRepository):
+    row = await repo.session.scalar(repo.select(TenantWhatsAppConfig))
+    await record_platform_audit(repo.session, request, actor, "whatsapp.settings_view", tenant_id=repo.tenant_id)
+    await commit(repo)
+    return public_config(row)
 
 
 @router.put("")
-async def save_settings(payload: WhatsAppSettingsInput, request: Request, owner: Owner, repo: Repository):
+async def save_settings(payload: WhatsAppSettingsInput, request: Request, actor: SuperAdmin, repo: WhatsAppRepository):
     await repo.get(Tenant, repo.tenant_id, lock=True)
     existing = await repo.session.scalar(repo.select(TenantWhatsAppConfig))
     if existing is None and (payload.access_token is None or payload.verify_token is None):
         raise HTTPException(422, "Enter both WhatsApp tokens when configuring the integration")
     row = existing if existing is not None else TenantWhatsAppConfig()
+    before = {"is_enabled": existing.is_enabled, "auto_send_invoice": existing.auto_send_invoice} if existing else None
     values = payload.model_dump(exclude={"access_token", "verify_token"})
     if payload.is_enabled and not request.app.state.config.whatsapp_app_secret.get_secret_value():
         raise HTTPException(503, "Set the server's WhatsApp App Secret before enabling")
@@ -105,10 +131,9 @@ async def save_settings(payload: WhatsAppSettingsInput, request: Request, owner:
     if existing is None:
         repo.add(row)
     try:
-        await record_audit_log(
-            repo, request, user_id=owner.user_id, action="whatsapp.settings_update",
-            entity_type="tenant", entity_id=repo.tenant_id,
-            new_values={"is_enabled": payload.is_enabled, "auto_send_invoice": payload.auto_send_invoice},
+        await record_platform_audit(
+            repo.session, request, actor, "whatsapp.settings_update", tenant_id=repo.tenant_id,
+            before=before, after={"is_enabled": row.is_enabled, "auto_send_invoice": row.auto_send_invoice},
         )
         await commit(repo)
     except IntegrityError as error:
@@ -118,8 +143,10 @@ async def save_settings(payload: WhatsAppSettingsInput, request: Request, owner:
 
 
 @router.post("/test")
-async def test_connection(payload: TestMessage, request: Request, owner: Owner, repo: Repository):
-    config = await enabled_config(repo)
+async def test_connection(payload: TestMessage, request: Request, actor: SuperAdmin, repo: WhatsAppRepository):
+    config = await repo.session.scalar(repo.select(TenantWhatsAppConfig))
+    if config is None:
+        raise HTTPException(409, "Save WhatsApp credentials first")
     state = request.app.state
     try:
         message_id = await WhatsAppClient(state.whatsapp_http, state.config, config).template(
@@ -127,14 +154,13 @@ async def test_connection(payload: TestMessage, request: Request, owner: Owner, 
         )
     except (WhatsAppUnavailable, WhatsAppDeliveryError) as error:
         raise delivery_error(error) from error
-    await record_audit_log(repo, request, user_id=owner.user_id, action="whatsapp.connection_test",
-                           entity_type="tenant", entity_id=repo.tenant_id)
+    await record_platform_audit(repo.session, request, actor, "whatsapp.connection_test", tenant_id=repo.tenant_id)
     await commit(repo)
     return {"status": "accepted", "message_id": message_id}
 
 
 @router.post("/reminders", status_code=202)
-async def request_reminders(request: Request, owner: Owner, repo: Repository):
+async def request_reminders(request: Request, actor: SuperAdmin, repo: WhatsAppRepository):
     config = await enabled_config(repo)
     if not (config.refill_template or config.payment_due_template):
         raise HTTPException(409, "Configure an approved reminder template first")
@@ -168,4 +194,7 @@ async def request_reminders(request: Request, owner: Owner, repo: Repository):
             count += await enqueue(request.app.state.redis, repo.tenant_id, kind, patient, slot=slot)
     except RedisError as error:
         raise HTTPException(503, "WhatsApp job queue unavailable") from error
+    await record_platform_audit(repo.session, request, actor, "whatsapp.reminders_queued",
+                                tenant_id=repo.tenant_id, after={"queued": count})
+    await commit(repo)
     return {"queued": count}

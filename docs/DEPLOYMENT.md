@@ -2,6 +2,23 @@
 
 ## Environment and startup
 
+For a one-command release, copy `.env.prod.example` to `.env.prod` in a clean
+checkout tracking the intended release branch. Fill its required secrets and HTTPS
+origins, then run `bash infra/scripts/deploy.sh` from the repository root. The script
+fast-forwards to the published revision, builds both images, applies the
+serialized migration, starts the stack, and checks readiness through Nginx.
+Use `COMPOSE_PROJECT_NAME` for a separate staging project and give it a distinct
+port and edge subnet. `DEPLOY_READY_URL` can point the check at the public HTTPS
+endpoint. Use `DEPLOY_WAIT_TIMEOUT` to adjust the Compose startup wait.
+
+Leave `DATABASE_URL` and `REDIS_URL` empty to use the bundled services. For
+managed services, set the full connection URLs and retain the bundled service
+credentials required by the Compose file. The bundled backup script targets the
+local PostgreSQL service. Use your provider's backup and recovery workflow when
+`DATABASE_URL` points to an external database.
+
+### Manual deployment
+
 - [ ] Use a Linux host with Docker Engine and Compose v2. Run commands from the repository root. Create `.env` from `.env.example`, restrict access to it, and use separate values for each environment.
 - [ ] Set `APP_ENV=production` for standalone backend processes. Production Compose sets it for the backend automatically. Set `ALLOWED_ORIGINS` to a JSON array such as `["https://pharmacy.example.com"]`. Include only exact HTTPS origins used by the UI.
 - [ ] Set `POSTGRES_DB` and `POSTGRES_USER`. Generate independent random values for `POSTGRES_PASSWORD`, `REDIS_PASSWORD`, `TYPESENSE_API_KEY`, and `JWT_SECRET`. Use URL-safe hex for `REDIS_PASSWORD` and at least 32 characters for `JWT_SECRET`. `openssl rand -hex 32` generates a suitable value for each. Retain credentials needed to recover the environment in your secret manager. Changing the PostgreSQL environment variables alone does not rotate credentials in an existing data volume.
@@ -49,11 +66,11 @@ The liveness endpoint checks the application process. Readiness separately check
 ## WhatsApp Cloud API
 
 - [ ] Set `WHATSAPP_APP_SECRET` to the Meta app secret and generate a Fernet key for `ENCRYPTION_KEY` with `python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'`. Keep the key in the recovery secret store alongside the backup configuration. The API and worker need the same key. Treat a key change as a credential rotation and re-enter each tenant's access token.
-- [ ] In **Settings → Integrations · WhatsApp**, store the Meta Phone Number ID, WhatsApp Business Account ID, access token, and a high-entropy verify token. Enable the integration. Use the copied callback URL in the Meta dashboard with the same verify token and subscribe the app to the WABA's `messages` field. A shared Meta app verifies the callback once. Signed events still have to match each tenant's WABA and phone IDs. [Meta WhatsApp Business Platform](https://developers.facebook.com/docs/whatsapp/)
+- [ ] In **Super Admin → Pharmacies → Manage → WhatsApp configuration**, store the Meta Phone Number ID, WhatsApp Business Account ID, access token, and a high-entropy verify token. Enable both the connection and the tenant's WhatsApp feature flag. Use the copied callback URL in the Meta dashboard with the same verify token and subscribe the app to the WABA's `messages` field. A shared Meta app verifies the callback once. Signed events must match each tenant's WABA and phone IDs. [Meta WhatsApp Business Platform](https://developers.facebook.com/docs/whatsapp/)
 - [ ] Use **Send test message** with an authorized E.164 test recipient and an approved template. The test reports acceptance by Graph. Use approved utility templates for proactive sends. Configure an invoice template with a document header and no body variables. A regular PDF message requires an open customer service window. Refill and payment templates currently take no variables. [Meta message template reference](https://developers.facebook.com/docs/graph-api/reference/whats-app-business-hsm/)
 - [ ] Use E.164 numbers with a leading `+` for outbound contacts. The worker checks patient opt-in at delivery. If a linked family number has separately opted in through its own patient record it can receive its invoice. Otherwise the invoice goes to the opted-in primary contact. Review your Meta messaging permissions and applicable requirements before enabling patient messaging.
 - [ ] The webhook uses the pharmacy's default active branch. Try `Availability <medicine>`, `Order <medicine> x 2`, `Refill`, and `Family <name> | <relationship>`. Order requests appear as held bills for counter review. `STOP` and `START` toggle messaging consent.
-- [ ] The `whatsapp-worker` service consumes the Redis queue. Enable auto-send to queue invoice PDFs on sale completion. Use **Queue eligible reminders** or schedule an authenticated call to `POST /api/v1/settings/whatsapp/reminders`. Refill eligibility uses the most recent eligible purchase and the configured number of days. Payment reminders can queue once per customer per calendar week. Check worker logs for delivery failures. A failed invoice can be shared from the Sale History screen.
+- [ ] The `whatsapp-worker` service consumes the Redis queue. Enable auto-send to queue invoice PDFs on sale completion. In Super Admin, use **Queue eligible reminders** or schedule a call to `POST /api/v1/super-admin/tenants/{tenant_id}/whatsapp/reminders` with a Super Admin session. Refill eligibility uses the most recent eligible purchase and the configured number of days. Payment reminders can queue once per customer per calendar week. Check worker logs for delivery failures. A failed invoice can be shared from the Sales History screen.
 
 ## Backups and restore
 
@@ -68,6 +85,9 @@ Example cron job for 02:15 in the host's timezone:
 ```cron
 15 2 * * * cd /opt/pharmacy && BACKUP_DIR=/var/backups/pharmacy bash infra/scripts/backup_db.sh
 ```
+
+Set `COMPOSE_ENV_FILE=.env.prod` when the deploy script provisioned the stack
+from that file.
 
 - [ ] Set `BACKUP_RETENTION_DAYS` to override local retention. To upload a copy, set `BACKUP_S3_URI` to a private bucket or prefix and provide a restricted AWS CLI credential through the backup runner. For R2, also set `BACKUP_S3_ENDPOINT` to the account's HTTPS S3 endpoint. Set a remote lifecycle separately. Monitor the backup exit code and age of the most recent off-host copy.
 - [ ] Practice restoring to a separate project and a fresh PostgreSQL volume. Start only PostgreSQL before restoring so the application cannot migrate or write to the target database first. Run the following against this separate project using the production environment file and PostgreSQL 16 client already in the image.

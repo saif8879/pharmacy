@@ -24,6 +24,8 @@ from app.masters import router as masters_router
 from app.notifications import router as notifications_router
 from app.operations import OperationalMiddleware, configure_logging, start_error_tracking
 from app.purchases import router as purchases_router
+from app.platform_admin import router as platform_admin_router
+from app.platform_security import bootstrap_platform_admin
 from app.reorder import router as reorder_router
 from app.reports import router as reports_router
 from app.sales import router as sales_router
@@ -34,6 +36,7 @@ from app.whatsapp import router as whatsapp_router
 from app.whatsapp_client import GRAPH_URL
 from app.whatsapp_delivery import router as whatsapp_delivery_router
 from app.whatsapp_settings import router as whatsapp_settings_router
+from app.whatsapp_settings import legacy_router as legacy_whatsapp_settings_router
 from app.whatsapp_webhook import router as whatsapp_webhook_router
 
 logger = logging.getLogger(__name__)
@@ -79,6 +82,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await typesense.initialize()
             app.state.engine = engine
             app.state.sessions = async_sessionmaker(engine, expire_on_commit=False)
+            await bootstrap_platform_admin(app.state.sessions, config)
             app.state.redis = redis
             app.state.typesense = typesense
             app.state.whatsapp_http = await stack.enter_async_context(httpx.AsyncClient(base_url=GRAPH_URL, timeout=10))
@@ -96,6 +100,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.include_router(auth_router)
     app.include_router(admin_router)
+    app.include_router(platform_admin_router)
     app.include_router(custom_fields_router)
     app.include_router(masters_router)
     app.include_router(search_router)
@@ -112,6 +117,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(exports_router)
     app.include_router(whatsapp_router)
     app.include_router(whatsapp_settings_router)
+    app.include_router(legacy_whatsapp_settings_router)
     app.include_router(whatsapp_webhook_router)
     app.include_router(whatsapp_delivery_router)
 

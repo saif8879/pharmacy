@@ -8,6 +8,21 @@ CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 -- 1. Core Multi-Tenancy, Auth & RBAC
 -- ----------------------------------------------------------------------------
 
+CREATE TYPE subscription_status AS ENUM ('trial', 'active', 'past_due', 'expired');
+
+CREATE TABLE subscription_plans (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    name VARCHAR(100) NOT NULL UNIQUE,
+    monthly_price NUMERIC(12, 2) NOT NULL,
+    max_branches INTEGER NOT NULL,
+    max_users INTEGER NOT NULL,
+    default_feature_flags JSONB NOT NULL DEFAULT '{}'::jsonb,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    CONSTRAINT ck_subscription_plans_price CHECK (monthly_price >= 0),
+    CONSTRAINT ck_subscription_plans_branches CHECK (max_branches BETWEEN 1 AND 10000),
+    CONSTRAINT ck_subscription_plans_users CHECK (max_users BETWEEN 1 AND 10000)
+);
+
 CREATE TABLE tenants (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     pharmcode       VARCHAR(64) UNIQUE NOT NULL, -- URL slug e.g. phar.com/pharmcode
@@ -16,9 +31,24 @@ CREATE TABLE tenants (
     owner_contact   VARCHAR(50),
     address         TEXT,
     settings        JSONB NOT NULL DEFAULT '{}'::jsonb, -- tax defaults, printer prefs, notifications
+    feature_flags   JSONB NOT NULL DEFAULT '{"whatsapp_enabled": false, "bulk_import_enabled": true, "tally_export_enabled": true, "custom_fields_enabled": true, "max_branches": 5, "max_users": 20}'::jsonb,
+    suspended_reason TEXT,
+    session_version INTEGER NOT NULL DEFAULT 0,
+    plan_id         UUID REFERENCES subscription_plans(id),
+    subscription_status subscription_status NOT NULL DEFAULT 'active',
+    subscription_ends_at TIMESTAMPTZ,
     is_active       BOOLEAN NOT NULL DEFAULT TRUE,
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX ix_tenants_plan_id ON tenants (plan_id);
+
+CREATE TABLE platform_admins (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    email VARCHAR(255) NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE TABLE tenant_whatsapp_configs (
@@ -377,9 +407,10 @@ CREATE INDEX idx_ledger_party ON ledger_entries (tenant_id, party_type, party_id
 
 CREATE TABLE audit_logs (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    tenant_id       UUID REFERENCES tenants(id) ON DELETE CASCADE,
+    platform_admin_id UUID REFERENCES platform_admins(id),
     user_id         UUID REFERENCES users(id),
-    actor_type      VARCHAR(30) NOT NULL DEFAULT 'user', -- 'user', 'whatsapp_agent', 'bolti_voice_agent'
+    actor_type      VARCHAR(30) NOT NULL DEFAULT 'user', -- 'user', 'platform_admin', 'whatsapp_agent', 'bolti_voice_agent'
     action          VARCHAR(100) NOT NULL,
     entity_type     VARCHAR(50) NOT NULL,
     entity_id       UUID,

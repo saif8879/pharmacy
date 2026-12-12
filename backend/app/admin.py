@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 
 from app.audit import record_audit_log
 from app.dependencies import Owner, Repository, default_branch
+from app.features import disabled_pharmacy, tenant_features
 from app.models import AuditLog, Branch, Tenant, User
 from app.repository import TenantRepository
 from app.schemas import (
@@ -22,7 +23,7 @@ router = APIRouter(prefix="/api/v1", tags=["tenant administration"])
 async def lock_tenant(repo: TenantRepository, owner: Owner) -> Tenant:
     tenant = await repo.get(Tenant, owner.tenant_id, lock=True)
     if tenant is None or not tenant.is_active:
-        raise HTTPException(404, "Tenant unavailable")
+        raise disabled_pharmacy()
     current = await repo.session.scalar(
         repo.select(User).where(User.id == owner.user_id).execution_options(populate_existing=True)
     )
@@ -50,6 +51,15 @@ async def commit(repo: TenantRepository) -> None:
 def apply_changes(row, values: dict) -> None:
     for field, value in values.items():
         setattr(row, field, value)
+
+
+async def enforce_limit(repo, tenant, model, key, label):
+    query = repo.select(model)
+    if model is User:
+        query = query.where(User.is_active.is_(True))
+    count = await repo.session.scalar(select(func.count()).select_from(query.subquery()))
+    if count >= tenant_features(tenant)[key]:
+        raise HTTPException(403, f"{label.capitalize()} limit reached. Contact support to upgrade your plan.")
 
 
 async def audit_change(repo: TenantRepository, request: Request, owner: Owner, **event) -> None:
@@ -127,7 +137,8 @@ async def list_branches(owner: Owner, repo: Repository) -> list[BranchProfile]:
 
 @router.post("/branches", status_code=201)
 async def create_branch(payload: BranchCreate, request: Request, owner: Owner, repo: Repository) -> BranchProfile:
-    await lock_tenant(repo, owner)
+    tenant = await lock_tenant(repo, owner)
+    await enforce_limit(repo, tenant, Branch, "max_branches", "branch")
     branch = Branch(id=uuid4(), **payload.model_dump())
     repo.add(branch)
     result = BranchProfile.model_validate(branch)
@@ -166,7 +177,9 @@ async def list_users(owner: Owner, repo: Repository) -> list[UserProfile]:
 @router.post("/users", status_code=201)
 async def create_user(payload: UserCreate, request: Request, owner: Owner, repo: Repository) -> UserProfile:
     password_hash = await hash_password(payload.password)
-    await lock_tenant(repo, owner)
+    tenant = await lock_tenant(repo, owner)
+    if payload.is_active:
+        await enforce_limit(repo, tenant, User, "max_users", "user")
     await validate_assignment(repo, payload.role, payload.branch_id)
     email = payload.email.lower()
     await verify_unique_contact(repo, email, payload.phone)
@@ -187,10 +200,12 @@ async def update_user(
     user_id: UUID, payload: UserPatch, request: Request, owner: Owner, repo: Repository,
 ) -> UserProfile:
     password_hash = await hash_password(payload.password) if payload.password is not None else None
-    await lock_tenant(repo, owner)
+    tenant = await lock_tenant(repo, owner)
     user = await repo.get(User, user_id)
     if user is None:
         raise HTTPException(404, "User not found")
+    if payload.is_active is True and not user.is_active:
+        await enforce_limit(repo, tenant, User, "max_users", "user")
     before = UserProfile.model_validate(user)
     changes = payload.model_dump(exclude_unset=True, exclude={"password"})
     if "email" in changes:

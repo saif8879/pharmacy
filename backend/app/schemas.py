@@ -160,6 +160,11 @@ class TenantProfile(Output):
 
 
 class CurrentProfile(BaseModel):
+    feature_flags: dict[str, bool | int]
+    whatsapp_enabled: bool
+    subscription_status: Literal["trial", "active", "past_due", "expired"]
+    subscription_ends_at: datetime | None
+    support_mode: bool
     user: UserProfile
     tenant: TenantProfile
     active_branch_id: UUID | None
@@ -175,6 +180,7 @@ class AuditEntry(Output):
     id: UUID
     tenant_id: UUID
     user_id: UUID | None
+    platform_admin_id: UUID | None
     actor_type: str
     action: str
     entity_type: str

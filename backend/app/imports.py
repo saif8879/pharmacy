@@ -17,14 +17,16 @@ from starlette.concurrency import run_in_threadpool
 
 from app.audit import record_audit_log
 from app.custom_fields import definition_query, validate_custom_fields
-from app.dependencies import Repository, TenantContext, require_roles
+from app.dependencies import Repository, TenantContext, require_feature, require_roles
+from app.features import tenant_features
 from app.master_schemas import Code, ItemCreate, ItemPatch
-from app.models import Item, ItemBatch
+from app.models import Item, ItemBatch, Tenant
 from app.schemas import Input
 from app.transaction_schemas import Money, Quantity
 from app.transactions import after_commit, change_stock, commit, lock_branch
 
-router = APIRouter(prefix="/api/v1/imports", tags=["imports"])
+router = APIRouter(prefix="/api/v1/imports", tags=["imports"],
+                   dependencies=[Depends(require_feature("bulk_import_enabled"))])
 Importer = Annotated[TenantContext, Depends(require_roles("owner_admin", "purchase_manager"))]
 ITEM_COLUMNS = (
     "item_code", "barcode", "brand_name", "generic_name", "company_name", "category",
@@ -98,6 +100,9 @@ def read_upload(filename, data):
 
 
 async def definition_columns(repo):
+    tenant = await repo.get(Tenant, repo.tenant_id)
+    if not tenant_features(tenant)["custom_fields_enabled"]:
+        return {}
     columns = {}
     for entity, prefix in (("item", "cf_"), ("batch", "batch_cf_")):
         for definition in await repo.session.scalars(definition_query(repo, entity)):

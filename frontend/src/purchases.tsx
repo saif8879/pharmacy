@@ -90,7 +90,7 @@ function PurchaseForm({ draft, prefill, saved }: { draft?: Document; prefill?: P
   </form>
 }
 
-export function Purchases({ branchId }: { branchId?: string | null }) {
+export function Purchases({ branchId, readOnly }: { branchId?: string | null; readOnly: boolean }) {
   const [params, setParams] = useSearchParams()
   const location = useLocation()
   const navigate = useNavigate()
@@ -100,7 +100,7 @@ export function Purchases({ branchId }: { branchId?: string | null }) {
   const [returning, setReturning] = useState(false)
   const [labelPurchase, setLabelPurchase] = useState<string>()
   const [savedWarning, setSavedWarning] = useState('')
-  const view = params.get('view') ?? 'new'
+  const view = readOnly ? 'history' : params.get('view') ?? 'new'
   const id = params.get('id')
   const list = useApi<Page<Document>>(view === 'history' ? pathWith('/purchases', { status, offset, limit: 25 }) : null)
   const detail = useApi<Document>(id ? `/purchases/${id}` : null)
@@ -110,24 +110,24 @@ export function Purchases({ branchId }: { branchId?: string | null }) {
     setParams({ view: 'history', id: purchase.id })
   }
   return <div className="stack"><PageTitle title="Purchases" description="Receive stock by batch and track supplier invoices.">
-    <Button variant="primary" onClick={() => navigate('?view=new', { state: null })}><Plus size={17} /> New purchase</Button></PageTitle>
-    <Tabs value={view} tabs={[{ id: 'new', label: 'New purchase' }, { id: 'history', label: 'Purchase history' }]} onChange={next => setParams({ view: next })} />
+    {!readOnly && <Button variant="primary" onClick={() => navigate('?view=new', { state: null })}><Plus size={17} /> New purchase</Button>}</PageTitle>
+    {!readOnly && <Tabs value={view} tabs={[{ id: 'new', label: 'New purchase' }, { id: 'history', label: 'Purchase history' }]} onChange={next => setParams({ view: next })} />}
     {view === 'new' ? <PurchaseForm key={location.key} prefill={prefill?.branchId === branchId ? prefill ?? undefined : undefined} saved={saved} /> : <section className="panel stack">
       <div className="section-heading"><h2 className="grow">Purchase history</h2><select aria-label="Filter status" className="input toolbar-input" value={status} onChange={event => { setStatus(event.target.value); setOffset(0) }}><option value="">All statuses</option>{['draft', 'completed', 'returned', 'cancelled'].map(value => <option key={value} value={value}>{label(value)}</option>)}</select></div>
       <ErrorLine error={list.error} />{list.isPending ? <Loading /> : <Table rows={list.data?.items} onRow={row => setParams({ view: 'history', id: row.id })} columns={[
         { key: 'invoice_no', label: 'Invoice' }, dateColumn('invoice_date', 'Date'), { key: 'status', render: row => <Badge value={row.status} /> }, moneyColumn('grand_total', 'Total'), moneyColumn('due_amount', 'Due'), ...dynamicColumns(defs.data),
       ]} />}<Pagination page={list.data} offset={offset} onChange={setOffset} />
     </section>}
-    {id && !returning && !labelPurchase && <Modal drawer title={detail.data ? `Purchase · ${detail.data.invoice_no}` : 'Purchase details'} onClose={() => setParams({ view: 'history' })}>
-      {detail.isPending ? <Loading /> : detail.error ? <ErrorLine error={detail.error} /> : detail.data && (detail.data.status === 'draft' ? <PurchaseForm key={detail.data.id} draft={detail.data} saved={saved} /> :
+    {id && (!returning || readOnly) && !labelPurchase && <Modal drawer title={detail.data ? `Purchase · ${detail.data.invoice_no}` : 'Purchase details'} onClose={() => setParams({ view: 'history' })}>
+      {detail.isPending ? <Loading /> : detail.error ? <ErrorLine error={detail.error} /> : detail.data && (detail.data.status === 'draft' && !readOnly ? <PurchaseForm key={detail.data.id} draft={detail.data} saved={saved} /> :
         <div className="stack"><Badge value={detail.data.status} />{savedWarning && <p className="notice">{savedWarning}</p>}
           {asRows(detail.data.lines).length ? <Table rows={detail.data.lines} columns={[{ key: 'batch_no' }, { key: 'expiry_date' }, { key: 'qty' }, { key: 'returned_qty' }, moneyColumn('line_total', 'Total')]} /> : <Empty />}
           <dl className="totals"><div><dt>Total</dt><dd>{money(detail.data.grand_total)}</dd></div><div><dt>Paid</dt><dd>{money(detail.data.paid_amount)}</dd></div><div><dt>Due</dt><dd>{money(detail.data.due_amount)}</dd></div></dl>
-          {detail.data.status === 'completed' && <Button onClick={() => setReturning(true)}>Return stock</Button>}
+          {detail.data.status === 'completed' && !readOnly && <Button onClick={() => setReturning(true)}>Return stock</Button>}
           {detail.data.status === 'completed' && <Button onClick={() => setLabelPurchase(detail.data.id)}><Printer size={16} /> Print barcode labels</Button>}
         </div>)}
     </Modal>}
-    {returning && detail.data && <DocumentReturn kind="purchases" document={detail.data} onClose={() => setReturning(false)} onSaved={saved} />}
+    {!readOnly && returning && detail.data && <DocumentReturn kind="purchases" document={detail.data} onClose={() => setReturning(false)} onSaved={saved} />}
     {labelPurchase && <Suspense fallback={<Loading />}><BarcodeLabels path={`/purchases/${labelPurchase}/barcode-labels`} onClose={() => setLabelPurchase(undefined)} /></Suspense>}
   </div>
 }

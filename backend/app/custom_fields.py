@@ -3,12 +3,13 @@ from datetime import date
 from typing import Annotated, Any, Literal
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import Field, StringConstraints, TypeAdapter, ValidationError, model_validator
 from redis.exceptions import RedisError
 
 from app.admin import apply_changes, audit_change, commit, lock_tenant
-from app.dependencies import Context, Owner, Repository
+from app.dependencies import Context, Owner, Repository, require_feature
+from app.features import tenant_features
 from app.medicine_index import reindex_items
 from app.models import CustomFieldDefinition, Tenant
 from app.repository import TenantRepository
@@ -118,7 +119,11 @@ async def validate_custom_fields(
     repo: TenantRepository, entity_type: Entity, payload_dict: dict, *, existing: dict | None = None,
 ) -> dict:
     """Validate master and transaction writes using definitions from the scoped transaction."""
-    await repo.get(Tenant, repo.tenant_id, lock=True)
+    tenant = await repo.get(Tenant, repo.tenant_id, lock=True)
+    if not tenant_features(tenant)["custom_fields_enabled"]:
+        if payload_dict:
+            raise HTTPException(403, "Custom fields are disabled for this pharmacy")
+        return dict(existing or {})
     rows = await repo.session.scalars(definition_query(repo, entity_type))
     definitions = {row.field_key: row for row in rows}
     unknown = payload_dict.keys() - definitions.keys()
@@ -147,6 +152,8 @@ async def validate_custom_fields(
 async def list_definitions(
     entity_type: Entity, request: Request, repo: Repository, context: Context, include_inactive: bool = False,
 ) -> list[Definition]:
+    if not tenant_features(context.tenant)["custom_fields_enabled"]:
+        return []
     if include_inactive:
         if context.role != "owner_admin":
             raise HTTPException(403, "Only owners can list inactive custom fields")
@@ -204,7 +211,7 @@ def searchable_definition_changed(before: Definition | None, after: Definition) 
     return mapping(before) != mapping(after)
 
 
-@router.post("", status_code=201)
+@router.post("", status_code=201, dependencies=[Depends(require_feature("custom_fields_enabled"))])
 async def create_definition(
     payload: DefinitionCreate, request: Request, owner: Owner, repo: Repository,
 ) -> Definition:
@@ -221,7 +228,7 @@ async def get_definition(repo: TenantRepository, definition_id: UUID) -> CustomF
     return field
 
 
-@router.patch("/{definition_id}")
+@router.patch("/{definition_id}", dependencies=[Depends(require_feature("custom_fields_enabled"))])
 async def update_definition(
     definition_id: UUID, payload: DefinitionPatch, request: Request, owner: Owner, repo: Repository,
 ) -> Definition:
@@ -232,7 +239,7 @@ async def update_definition(
     return await save_definition(request, owner, repo, field, before=before, action="custom_field.update")
 
 
-@router.delete("/{definition_id}", status_code=204)
+@router.delete("/{definition_id}", status_code=204, dependencies=[Depends(require_feature("custom_fields_enabled"))])
 async def deactivate_definition(
     definition_id: UUID, request: Request, owner: Owner, repo: Repository,
 ) -> Response:

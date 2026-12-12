@@ -1,16 +1,20 @@
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+import json
+from secrets import compare_digest
 from typing import Literal
 from uuid import UUID, uuid4
 
 import jwt
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from pwdlib import PasswordHash
 from pwdlib.exceptions import UnknownHashError
 from pydantic import BaseModel, ValidationError
 from redis.asyncio import Redis
+from redis.exceptions import RedisError
 from starlette.concurrency import run_in_threadpool
 
-from app.models import User
+from app.models import PlatformAdmin, User
 from app.settings import Settings
 
 PASSWORDS = PasswordHash.recommended()
@@ -26,11 +30,16 @@ return 1
 """
 
 
+TokenKind = Literal["access", "refresh", "support"]
+
+
 class TokenClaims(BaseModel):
     sub: UUID
     tenant_id: UUID
     jti: UUID
-    kind: Literal["access", "refresh"]
+    kind: TokenKind
+    session_version: int = 0
+    platform_admin_id: UUID | None = None
 
 
 class TokenPair(BaseModel):
@@ -57,7 +66,7 @@ async def verify_password(password: str, password_hash: str | None) -> bool:
     return valid and password_hash is not None
 
 
-def decode_token(token: str, kind: Literal["access", "refresh"], config: Settings) -> TokenClaims:
+def decode_token(token: str, kind: TokenKind, config: Settings, *, allow_support: bool = False) -> TokenClaims:
     try:
         claims = TokenClaims.model_validate(jwt.decode(
             token, config.jwt_secret.get_secret_value(), algorithms=["HS256"], issuer=ISSUER,
@@ -65,9 +74,52 @@ def decode_token(token: str, kind: Literal["access", "refresh"], config: Setting
         ))
     except (jwt.InvalidTokenError, ValidationError) as error:
         raise unauthorized() from error
-    if claims.kind != kind:
+    if claims.kind != kind and not (allow_support and claims.kind == "support"):
         raise unauthorized()
     return claims
+
+
+def secret_digest(value: str) -> str:
+    return sha256(value.encode()).hexdigest()
+
+
+def support_key(tenant_id: UUID, jti: UUID) -> str:
+    return f"support:session:{tenant_id}:{jti}"
+
+
+async def issue_support_token(request: Request, tenant, owner: User, admin: PlatformAdmin, jti: UUID, platform_sid: str):
+    now = datetime.now(UTC)
+    expires_at = now + ACCESS_TTL
+    state = request.app.state
+    token = jwt.encode({
+        "sub": str(owner.id), "tenant_id": str(tenant.id), "jti": str(jti), "kind": "support",
+        "platform_admin_id": str(admin.id), "iat": now, "exp": expires_at, "iss": ISSUER,
+        "session_version": tenant.session_version,
+    }, state.config.jwt_secret.get_secret_value(), algorithm="HS256")
+    try:
+        await state.redis.set(support_key(tenant.id, jti), f"super-admin:session:{platform_sid}",
+                              ex=int(ACCESS_TTL.total_seconds()))
+    except RedisError as error:
+        raise HTTPException(503, "Session service unavailable") from error
+    return {"access_token": token, "token_type": "bearer", "expires_at": expires_at, "pharmcode": tenant.pharmcode}
+
+
+async def verify_support_session(request: Request, session, claims: TokenClaims):
+    if claims.platform_admin_id is None:
+        raise unauthorized()
+    try:
+        redis = request.app.state.redis
+        platform_key = await redis.get(support_key(claims.tenant_id, claims.jti))
+        raw = await redis.get(platform_key) if platform_key else None
+    except RedisError as error:
+        raise HTTPException(503, "Session service unavailable") from error
+    if raw is None:
+        raise unauthorized()
+    platform = json.loads(raw)
+    admin = await session.get(PlatformAdmin, claims.platform_admin_id)
+    if (admin is None or not admin.is_active or platform["admin_id"] != str(admin.id)
+            or not compare_digest(platform["credential"], secret_digest(admin.password_hash))):
+        raise unauthorized()
 
 
 def session_key(tenant_id: UUID, user_id: UUID, jti: UUID) -> str:
@@ -75,7 +127,7 @@ def session_key(tenant_id: UUID, user_id: UUID, jti: UUID) -> str:
 
 
 async def issue_tokens(
-    user: User, config: Settings, redis: Redis, *, previous: TokenClaims | None = None,
+    user: User, config: Settings, redis: Redis, *, session_version: int = 0, previous: TokenClaims | None = None,
 ) -> TokenPair:
     now = datetime.now(UTC)
     refresh_jti = uuid4()
@@ -86,6 +138,7 @@ async def issue_tokens(
         return jwt.encode({
             "sub": str(user.id), "tenant_id": str(user.tenant_id), "jti": str(jti),
             "kind": kind, "iat": now, "exp": now + lifetime, "iss": ISSUER,
+            "session_version": session_version,
         }, config.jwt_secret.get_secret_value(), algorithm="HS256")
 
     pair = TokenPair(

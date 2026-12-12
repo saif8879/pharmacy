@@ -8,6 +8,7 @@ import httpx
 from fastapi import HTTPException
 from sqlalchemy import func
 
+from app.features import tenant_features
 from app.models import Branch, CustomFieldDefinition, Item, ItemBatch, Tenant
 from app.repository import TenantRepository
 from app.search import TypesenseClient
@@ -43,6 +44,9 @@ async def stock_summaries(
 
 
 async def searchable_item_keys(repo: TenantRepository) -> tuple[str, ...]:
+    tenant = await repo.get(Tenant, repo.tenant_id)
+    if not tenant_features(tenant)["custom_fields_enabled"]:
+        return ()
     fields = await repo.session.scalars(repo.select(CustomFieldDefinition).where(
         CustomFieldDefinition.entity_type == "item", CustomFieldDefinition.is_active.is_(True),
         CustomFieldDefinition.is_searchable.is_(True),

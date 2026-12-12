@@ -1,7 +1,7 @@
 import { useEffect, useRef, type ReactNode, type InputHTMLAttributes, type ButtonHTMLAttributes } from 'react'
 import { createPortal } from 'react-dom'
 import { AlertCircle, ChevronLeft, ChevronRight, CircleHelp, Inbox, LoaderCircle, Search, X } from 'lucide-react'
-import { ApiError, label, localDate, money, pathWith, useApi, type Custom, type Entity, type Page, type Row, type Value } from './api'
+import { ApiError, label, localDate, money, pathWith, useApi, type Custom, type Entity, type Page, type Profile, type Row, type Value } from './api'
 
 export function Button({ variant = 'secondary', className = '', type = 'button', ...props }: ButtonHTMLAttributes<HTMLButtonElement> & { variant?: 'primary' | 'secondary' | 'danger' | 'quiet' }) {
   return <button {...props} type={type} className={`button button-${variant} ${className}`} />
@@ -101,8 +101,14 @@ export type Definition = {
   id: string; field_key: string; field_label: string; field_type: 'text' | 'number' | 'boolean' | 'date' | 'select' | 'multi_select'
   options: string[]; default_value: Value; is_required: boolean; is_searchable: boolean; show_in_list: boolean; display_order: number; is_active: boolean
 }
-export const useDefinitions = (entity: Entity, includeInactive = false) =>
-  useApi<Definition[]>(pathWith('/custom-fields', { entity_type: entity, include_inactive: includeInactive || undefined }))
+export function useDefinitions(entity: Entity, includeInactive = false) {
+  const profile = useApi<Profile>('/auth/me')
+  const disabled = profile.data?.feature_flags.custom_fields_enabled === false
+  const query = useApi<Definition[]>(disabled ? null : pathWith('/custom-fields', {
+    entity_type: entity, include_inactive: includeInactive || undefined,
+  }))
+  return disabled ? { ...query, data: [] as Definition[], error: null, isPending: false, isSuccess: true } : query
+}
 
 export function dynamicColumns(entityDefs?: Definition[]): Column<Row>[] {
   return (entityDefs ?? []).filter(def => def.show_in_list && def.is_active).map(def => ({

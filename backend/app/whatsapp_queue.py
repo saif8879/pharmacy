@@ -3,7 +3,8 @@ from time import time
 
 from redis.exceptions import RedisError
 
-from app.models import Customer, TenantWhatsAppConfig
+from app.features import tenant_features
+from app.models import Customer, Tenant, TenantWhatsAppConfig
 
 QUEUE = "wa:outbound"
 JOB_TTL = 90 * 24 * 60 * 60
@@ -31,6 +32,9 @@ async def enqueue(redis, tenant_id, kind, target_id, *, slot=""):
 
 async def queue_completed_invoice(request, repo, sale, warnings):
     if sale.customer_id is None:
+        return
+    tenant = await repo.get(Tenant, repo.tenant_id)
+    if tenant is None or not tenant.is_active or not tenant_features(tenant)["whatsapp_enabled"]:
         return
     config = await repo.session.scalar(repo.select(TenantWhatsAppConfig).where(
         TenantWhatsAppConfig.is_enabled.is_(True), TenantWhatsAppConfig.auto_send_invoice.is_(True),
