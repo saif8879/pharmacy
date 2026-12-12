@@ -11,7 +11,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.main import create_app
-from app.models import Tenant, User
+from app.models import Item, Tenant, User
 from app.repository import TenantRepository
 from app.security import decode_token, session_key
 from app.settings import Settings
@@ -26,7 +26,7 @@ BASE = "/api/v1"
 
 
 @asynccontextmanager
-async def api():
+async def api(typesense=None):
     settings = Settings()
     engine = create_async_engine(settings.database_url)
     redis = Redis.from_url(settings.redis_url)
@@ -36,6 +36,8 @@ async def api():
     app.state.config = settings
     app.state.sessions = sessions
     app.state.redis = redis
+    if typesense is not None:
+        app.state.typesense = typesense
     slugs = [f"phase2-{uuid4().hex}" for _ in range(2)]
     try:
         await redis.ping()
@@ -46,10 +48,15 @@ async def api():
         try:
             async with engine.begin() as connection:
                 tenant_ids = (await connection.scalars(select(Tenant.id).where(Tenant.pharmcode.in_(slugs)))).all()
+                if typesense is not None:
+                    for tenant_id in tenant_ids:
+                        items = await connection.scalars(select(Item.id).where(Item.tenant_id == tenant_id))
+                        await typesense.remove_items(tenant_id, list(items))
                 await connection.execute(delete(Tenant).where(Tenant.id.in_(tenant_ids)))
             for tenant_id in tenant_ids:
-                async for key in redis.scan_iter(match=f"session:{tenant_id}:*"):
-                    await redis.delete(key)
+                for pattern in (f"session:{tenant_id}:*", f"cfd:{tenant_id}:*"):
+                    async for key in redis.scan_iter(match=pattern):
+                        await redis.delete(key)
         finally:
             await redis.aclose()
             await engine.dispose()

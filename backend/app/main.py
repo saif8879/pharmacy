@@ -12,8 +12,10 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.admin import router as admin_router
 from app.auth import router as auth_router
-
+from app.custom_fields import router as custom_fields_router
+from app.masters import router as masters_router
 from app.search import TypesenseClient
+from app.search_routes import router as search_router
 from app.settings import Settings
 
 logger = logging.getLogger(__name__)
@@ -62,6 +64,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(title="Pharmacy Cloud", lifespan=lifespan)
     app.include_router(auth_router)
     app.include_router(admin_router)
+    app.include_router(custom_fields_router)
+    app.include_router(masters_router)
+    app.include_router(search_router)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, error: RequestValidationError) -> JSONResponse:
