@@ -269,6 +269,8 @@ CREATE TABLE purchase_items (
     qty             INTEGER NOT NULL CHECK (qty > 0),
     cost_rate       NUMERIC(12,2) NOT NULL,
     mrp             NUMERIC(12,2) NOT NULL,
+    sale_rate       NUMERIC(12,2) NOT NULL,
+    batch_custom_fields JSONB NOT NULL DEFAULT '{}'::jsonb,
     tax_rate        NUMERIC(5,2) NOT NULL DEFAULT 0,
     tax_amount      NUMERIC(12,2) NOT NULL DEFAULT 0,
     line_total      NUMERIC(12,2) NOT NULL

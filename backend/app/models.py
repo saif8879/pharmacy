@@ -431,6 +431,8 @@ class PurchaseItem(Base):
     qty = mapped_column(Integer, CheckConstraint("qty > 0"), nullable=False)
     cost_rate = mapped_column(Numeric(12, 2), nullable=False)
     mrp = mapped_column(Numeric(12, 2), nullable=False)
+    sale_rate = mapped_column(Numeric(12, 2), nullable=False)
+    batch_custom_fields = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
     tax_rate = mapped_column(Numeric(5, 2), nullable=False, server_default=text("0"))
     tax_amount = mapped_column(Numeric(12, 2), nullable=False, server_default=text("0"))
     line_total = mapped_column(Numeric(12, 2), nullable=False)
