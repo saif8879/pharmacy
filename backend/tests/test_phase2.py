@@ -26,7 +26,7 @@ BASE = "/api/v1"
 
 
 @asynccontextmanager
-async def api(typesense=None, *, source=None):
+async def api(typesense=None, *, source=None, whatsapp_http=None):
     settings = Settings()
     engine = create_async_engine(settings.database_url)
     redis = Redis.from_url(settings.redis_url)
@@ -38,6 +38,8 @@ async def api(typesense=None, *, source=None):
     app.state.redis = redis
     if typesense is not None:
         app.state.typesense = typesense
+    if whatsapp_http is not None:
+        app.state.whatsapp_http = whatsapp_http
     slugs = [f"phase2-{uuid4().hex}" for _ in range(2)]
     try:
         await redis.ping()

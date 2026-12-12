@@ -13,6 +13,9 @@ class Settings(BaseSettings):
     app_env: Literal["development", "production"] = "development"
     allowed_origins: list[str] | None = None
     sentry_dsn: SecretStr = SecretStr("")
+    encryption_key: SecretStr = SecretStr("")
+    whatsapp_app_secret: SecretStr = SecretStr("")
+    whatsapp_graph_version: str = Field(default="v27.0", pattern=r"^v[0-9]+\.[0-9]+$")
     rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
     rate_limit_api: int = Field(default=240, ge=1)
     rate_limit_login: int = Field(default=12, ge=1)

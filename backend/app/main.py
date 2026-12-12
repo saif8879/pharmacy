@@ -31,6 +31,10 @@ from app.search import TypesenseClient
 from app.search_routes import router as search_router
 from app.settings import Settings
 from app.whatsapp import router as whatsapp_router
+from app.whatsapp_client import GRAPH_URL
+from app.whatsapp_delivery import router as whatsapp_delivery_router
+from app.whatsapp_settings import router as whatsapp_settings_router
+from app.whatsapp_webhook import router as whatsapp_webhook_router
 
 logger = logging.getLogger(__name__)
 
@@ -77,6 +81,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             app.state.sessions = async_sessionmaker(engine, expire_on_commit=False)
             app.state.redis = redis
             app.state.typesense = typesense
+            app.state.whatsapp_http = await stack.enter_async_context(httpx.AsyncClient(base_url=GRAPH_URL, timeout=10))
             yield
 
     app = FastAPI(
@@ -106,6 +111,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(reports_router)
     app.include_router(exports_router)
     app.include_router(whatsapp_router)
+    app.include_router(whatsapp_settings_router)
+    app.include_router(whatsapp_webhook_router)
+    app.include_router(whatsapp_delivery_router)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, error: RequestValidationError) -> JSONResponse:

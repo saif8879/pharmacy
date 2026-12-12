@@ -58,10 +58,13 @@ services:
       context: ./backend
       dockerfile: Dockerfile.prod
     image: ${BACKEND_IMAGE:-pharmacy-backend:production}
-    environment:
+    environment: &backend_env
       APP_ENV: production
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:?Set ALLOWED_ORIGINS to a JSON array of HTTPS origins}
       SENTRY_DSN: ${SENTRY_DSN:-}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
+      WHATSAPP_GRAPH_VERSION: ${WHATSAPP_GRAPH_VERSION:-v27.0}
       POSTGRES_DB: ${POSTGRES_DB:-pharmacy}
       POSTGRES_USER: ${POSTGRES_USER:-pharmacy}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
@@ -92,6 +95,21 @@ services:
       timeout: 5s
       retries: 6
       start_period: 30s
+
+  whatsapp-worker:
+    <<: *runtime
+    image: ${BACKEND_IMAGE:-pharmacy-backend:production}
+    pull_policy: never
+    environment: *backend_env
+    depends_on:
+      backend:
+        condition: service_healthy
+    entrypoint: ["python", "-m", "app.whatsapp_worker"]
+    read_only: true
+    tmpfs: ["/tmp:mode=1777"]
+    cap_drop: [ALL]
+    stop_grace_period: 40s
+    networks: [storage, edge]
 
   frontend:
     <<: *runtime

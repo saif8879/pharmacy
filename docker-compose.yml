@@ -30,11 +30,15 @@ services:
       - typesense_data:/data
 
   backend:
+    image: pharmacy-backend:development
     build: ./backend
-    environment:
+    environment: &backend_env
       APP_ENV: ${APP_ENV:-development}
       ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-["http://localhost:5173","http://127.0.0.1:5173"]}
       SENTRY_DSN: ${SENTRY_DSN:-}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-}
+      WHATSAPP_APP_SECRET: ${WHATSAPP_APP_SECRET:-}
+      WHATSAPP_GRAPH_VERSION: ${WHATSAPP_GRAPH_VERSION:-v27.0}
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}
@@ -47,11 +51,20 @@ services:
         condition: service_healthy
       typesense:
         condition: service_started
-    command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:create_app --factory --host 0.0.0.0 --reload --reload-dir app"]
+    command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:create_app --factory --host 0.0.0.0 --no-access-log --reload --reload-dir app"]
     volumes:
       - ./backend:/app
     ports:
       - "127.0.0.1:8000:8000"
+
+  whatsapp-worker:
+    image: pharmacy-backend:development
+    pull_policy: never
+    environment: *backend_env
+    depends_on:
+      - backend
+    command: ["python", "-m", "app.whatsapp_worker"]
+    restart: unless-stopped
 
   frontend:
     build: ./frontend

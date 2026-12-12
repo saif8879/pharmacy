@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Printer } from 'lucide-react'
 import { label, localDate, money, useWrite, type RecordRow, type Row } from './api'
 import { asRow, asRows, asText, Badge, Button, ErrorLine, Field, Input, Modal, moneyColumn, Table } from './ui'
+import { ShareOnWhatsApp } from './whatsapp'
 
 export type Document = RecordRow & { lines?: Row[]; payments?: Row[]; warnings?: string[] }
 export const cents = (value: unknown) => Math.round(Number(value || 0) * 100)
@@ -21,6 +22,7 @@ export function Invoice({ sale, onClose, initialPaper = 'a4' }: { sale: Document
     {!!sale.payments?.length && <div className="text-sm text-muted">{sale.payments.map(row => <div key={asText(row.id)}>{label(asText(row.mode))} {money(row.amount)}{row.direction === 'outflow' ? ' refund' : ''}</div>)}</div>}
     </div>
     {sale.warnings?.length ? <p className="notice mt-3">Sale saved. {sale.warnings.map(label).join(', ')}.</p> : null}
+    {!!sale.customer_id && <div className="form-actions"><ShareOnWhatsApp saleId={sale.id} /></div>}
     <div className="form-actions"><Field label="Paper"><select className="input" value={paper} onChange={event => setPaper(event.target.value)}><option value="a4">A4</option><option value="thermal">Thermal 80 mm</option></select></Field><Button variant="primary" onClick={() => window.print()}><Printer size={17} /> Print invoice</Button></div>
   </Modal>
 }

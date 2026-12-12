@@ -34,6 +34,26 @@ class Tenant(Base):
     )
 
 
+class TenantWhatsAppConfig(Base):
+    __tablename__ = "tenant_whatsapp_configs"
+    __table_args__ = (
+        CheckConstraint("refill_reminder_days BETWEEN 1 AND 365", name="ck_whatsapp_refill_days"),
+    )
+
+    tenant_id = mapped_column(UUID, ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True)
+    phone_number_id = mapped_column(String(32), nullable=False, unique=True)
+    waba_id = mapped_column(String(32), nullable=False)
+    encrypted_access_token = mapped_column(Text, nullable=False)
+    verify_token = mapped_column(String(64), nullable=False, unique=True)
+    is_enabled = mapped_column(Boolean, nullable=False, server_default=text("FALSE"))
+    auto_send_invoice = mapped_column(Boolean, nullable=False, server_default=text("FALSE"))
+    refill_reminder_days = mapped_column(Integer, nullable=False, server_default=text("30"))
+    template_language = mapped_column(String(16), nullable=False, server_default=text("'en_US'"))
+    invoice_template = mapped_column(String(100))
+    refill_template = mapped_column(String(100))
+    payment_due_template = mapped_column(String(100))
+
+
 class Branch(Base):
     __tablename__ = "branches"
     __table_args__ = (
@@ -476,6 +496,7 @@ class Sale(Base):
     family_member_id = mapped_column(UUID, ForeignKey("customer_family_members.id"))
     doctor_id = mapped_column(UUID, ForeignKey("doctors.id"))
     status = mapped_column(sale_status, nullable=False, server_default=text("'completed'"))
+    source = mapped_column(String(20), nullable=False, server_default=text("'pos'"))
     subtotal = mapped_column(Numeric(12, 2), nullable=False, server_default=text("0"))
     discount_total = mapped_column(Numeric(12, 2), nullable=False, server_default=text("0"))
     tax_total = mapped_column(Numeric(12, 2), nullable=False, server_default=text("0"))
@@ -601,6 +622,8 @@ class AuditLog(Base):
     __tablename__ = "audit_logs"
     __table_args__ = (
         Index("idx_audit_tenant_time", "tenant_id", text("created_at DESC")),
+        Index("idx_audit_whatsapp_receipt", "tenant_id", "entity_id", unique=True,
+              postgresql_where=text("action = 'whatsapp.inbound'")),
     )
 
     id = mapped_column(UUID, primary_key=True, server_default=text("gen_random_uuid()"))

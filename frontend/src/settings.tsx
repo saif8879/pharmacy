@@ -3,8 +3,9 @@ import { Plus } from 'lucide-react'
 import { label, pathWith, useApi, useWrite, type Branch, type Entity, type Profile, type RecordRow, type Role, type Row, type Value } from './api'
 import { asText, Badge, Button, dateColumn, ErrorLine, Field, Input, Loading, Modal, PageTitle, Pagination, Table, useDefinitions, type Definition } from './ui'
 import { PharmacyForm } from './setting-forms'
+import { WhatsAppSettings } from './whatsapp'
 
-const sections = [{ id: 'profile', label: 'Pharmacy profile' }, { id: 'branches', label: 'Branches' }, { id: 'users', label: 'Users & roles' }, { id: 'fields', label: 'Custom fields' }, { id: 'taxes', label: 'Taxes & billing' }, { id: 'printers', label: 'Devices & printers' }, { id: 'audit', label: 'Audit logs' }] as const
+const sections = [{ id: 'profile', label: 'Pharmacy profile' }, { id: 'branches', label: 'Branches' }, { id: 'users', label: 'Users & roles' }, { id: 'fields', label: 'Custom fields' }, { id: 'taxes', label: 'Taxes & billing' }, { id: 'printers', label: 'Devices & printers' }, { id: 'whatsapp', label: 'Integrations · WhatsApp' }, { id: 'audit', label: 'Audit logs' }] as const
 const allRoles: Role[] = ['owner_admin', 'pharmacist', 'purchase_manager', 'cashier', 'accountant']
 const entities: Entity[] = ['item', 'batch', 'customer', 'family_member', 'supplier', 'doctor', 'sale', 'purchase']
 
@@ -13,7 +14,7 @@ export function Settings({ profile }: { profile: Profile }) {
   return <div className="stack"><PageTitle title="Settings" description="Manage your pharmacy, staff and preferences." />
     <div className="settings-layout"><nav className="panel settings-nav" aria-label="Settings sections">{sections.map(row =>
       <button key={row.id} onClick={() => setSection(row.id)} aria-current={row.id === section ? 'page' : undefined}>{row.label}</button>)}</nav>
-      <section className="panel stack">{section === 'branches' ? <Branches /> : section === 'users' ? <Users profile={profile} /> : section === 'fields' ? <FieldBuilder /> : section === 'audit' ? <Audit /> : <PharmacyForm key={section} profile={profile} mode={section} />}</section>
+      <section className="panel stack">{section === 'branches' ? <Branches /> : section === 'users' ? <Users profile={profile} /> : section === 'fields' ? <FieldBuilder /> : section === 'audit' ? <Audit /> : section === 'whatsapp' ? <WhatsAppSettings /> : <PharmacyForm key={section} profile={profile} mode={section} />}</section>
     </div>
   </div>
 }

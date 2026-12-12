@@ -1,0 +1,129 @@
+{
+  "results": [
+    {
+      "name": "Signed-out users are redirected to sign-in",
+      "status": "PASS"
+    },
+    {
+      "name": "An incorrect password is rejected",
+      "status": "PASS"
+    },
+    {
+      "name": "MediCare owner sign-in and dashboard",
+      "status": "PASS"
+    },
+    {
+      "name": "The owner can switch between two branches",
+      "status": "PASS"
+    },
+    {
+      "name": "Ctrl+K finds PyreCal and opens its batch details with Enter",
+      "status": "PASS"
+    },
+    {
+      "name": "Barcode label preview opens from a batch",
+      "status": "PASS"
+    },
+    {
+      "name": "Inventory view: Batch view",
+      "status": "PASS"
+    },
+    {
+      "name": "Inventory view: Low stock",
+      "status": "PASS"
+    },
+    {
+      "name": "Inventory view: Near expiry",
+      "status": "PASS"
+    },
+    {
+      "name": "Inventory view: Reorder suggestions",
+      "status": "PASS"
+    },
+    {
+      "name": "Medicine import opens the upload drawer",
+      "status": "PASS"
+    },
+    {
+      "name": "POS keyboard search adds medicine and excess quantity blocks sale",
+      "status": "PASS"
+    },
+    {
+      "name": "POS offers Cash, UPI, Card and editable split tender",
+      "status": "PASS"
+    },
+    {
+      "name": "Sales history opens the invoice list",
+      "status": "PASS"
+    },
+    {
+      "name": "Invoice detail has a print view and a thermal paper option",
+      "status": "PASS"
+    },
+    {
+      "name": "Sales returns show quantity limits on an existing invoice",
+      "status": "PASS"
+    },
+    {
+      "name": "The Held bills drawer displays saved draft bills",
+      "status": "PASS"
+    },
+    {
+      "name": "Purchase detail displays received batches and outstanding balances",
+      "status": "PASS"
+    },
+    {
+      "name": "Purchase history filters draft invoices and opens the inward form",
+      "status": "PASS"
+    },
+    {
+      "name": "Customer profiles show family members and sales history",
+      "status": "PASS"
+    },
+    {
+      "name": "Suppliers directory opens a seeded supplier record",
+      "status": "PASS"
+    },
+    {
+      "name": "All eight reports generate CSV and Tally generates XML and CSV",
+      "status": "PASS"
+    },
+    {
+      "name": "Owner settings shows branches, roles, custom fields and audit logs",
+      "status": "PASS"
+    },
+    {
+      "name": "WhatsApp settings shows configuration and feature controls",
+      "status": "PASS"
+    },
+    {
+      "name": "Alerts opens the branch notification drawer",
+      "status": "PASS"
+    },
+    {
+      "name": "pharmacist role navigation and direct-route denial",
+      "status": "PASS"
+    },
+    {
+      "name": "purchases role navigation and direct-route denial",
+      "status": "PASS"
+    },
+    {
+      "name": "cashier role navigation and direct-route denial",
+      "status": "PASS"
+    },
+    {
+      "name": "accountant role navigation and direct-route denial",
+      "status": "PASS"
+    },
+    {
+      "name": "Wellness sign-in cannot open the MediCare workspace URL",
+      "status": "PASS"
+    },
+    {
+      "name": "Mobile navigation opens from the compact dashboard",
+      "status": "PASS"
+    }
+  ],
+  "errors": []
+}

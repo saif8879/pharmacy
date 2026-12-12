@@ -5,6 +5,7 @@ import { ApiError, label, money, pathWith, queryClient, today, useApi, useAuth, 
 import { asRow, asText, Badge, Button, DynamicFieldsForm, dynamicColumns, Empty, ErrorLine, Field, Input, Loading, Modal, moneyColumn, PageTitle, Pagination, Table, Tabs, dateColumn, useDefinitions } from './ui'
 import { MasterDrawer } from './directories'
 import { cents, decimal, DocumentReturn, Invoice, type Document } from './documents'
+import { ShareOnWhatsApp } from './whatsapp'
 
 type Batch = RecordRow & { batch_no: string; expiry_date: string; qty_on_hand: number; sale_rate: number }
 type Medicine = RecordRow & { brand_name: string; generic_name?: string; barcode?: string; total_stock: number }
@@ -94,6 +95,7 @@ export function Sales({ profile }: { profile: Profile }) {
         { key: 'invoice_no', label: 'Invoice' }, dateColumn('created_at', 'Date'), { key: 'status', render: row => <Badge value={row.status} /> },
         moneyColumn('grand_total', 'Total'), moneyColumn('due_amount', 'Due'), ...dynamicColumns(definitions.data),
         { key: 'action', label: '', render: row => view === 'returns' ? <Button onClick={() => setReturnId(row.id)}>Return</Button> : <Button onClick={() => setParams({ view, id: row.id })}>View invoice</Button> },
+        ...(view === 'history' ? [{ key: 'whatsapp', label: 'WhatsApp', render: (row: Document) => row.customer_id ? <ShareOnWhatsApp saleId={row.id} /> : null }] : []),
       ]} />}<Pagination page={history.data} offset={historyOffset} onChange={setHistoryOffset} /></section>}
     {heldDrawer && <Modal drawer title="Held bills" onClose={() => setHeldDrawer(false)}><HeldBills onResume={id => { setHeldDrawer(false); setResumeId(id) }} /></Modal>}
     {resumeId && (resume.data ? <Resume sale={resume.data} onClose={() => setResumeId(undefined)} onInvoice={setInvoice} /> : <Modal title="Held bill" onClose={() => setResumeId(undefined)}>{resume.error ? <ErrorLine error={resume.error} /> : <Loading />}</Modal>)}
@@ -236,6 +238,7 @@ function HeldBills({ onResume }: { onResume: (id: string) => void }) {
   const write = useWrite()
   return <div className="stack"><ErrorLine error={query.error ?? write.error} />{query.isPending ? <Loading /> : <Table rows={query.data?.items} columns={[
     dateColumn('created_at', 'Held since'), moneyColumn('grand_total', 'Total'), ...dynamicColumns(definitions.data),
+    { key: 'source', label: 'Source', render: row => row.source === 'whatsapp' ? <span className="badge badge-green">WhatsApp</span> : 'Counter' },
     { key: 'actions', label: '', render: row => <div className="actions"><Button variant="primary" onClick={() => onResume(row.id)}>Resume</Button><Button variant="quiet" onClick={() => setDiscard(row.id)}>Discard</Button></div> },
   ]} empty="No held bills at this branch." />}
     <Pagination page={query.data} offset={offset} onChange={setOffset} />

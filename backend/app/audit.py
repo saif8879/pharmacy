@@ -10,7 +10,7 @@ from app.repository import TenantRepository
 
 async def record_audit_log(
     repo: TenantRepository,
-    request: Request,
+    request: Request | None,
     *,
     user_id: UUID | None,
     action: str,
@@ -21,7 +21,7 @@ async def record_audit_log(
     actor_type: str = "user",
 ) -> None:
     address = None
-    if request.client:
+    if request is not None and request.client:
         try:
             address = ip_address(request.client.host)
         except ValueError:

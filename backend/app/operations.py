@@ -97,6 +97,9 @@ async def rate_limit(scope, state, request_id):
         return None
     if not path.startswith("/api/"):
         return None
+    if path == "/api/v1/webhooks/whatsapp" and scope["method"] == "POST":
+        # Signed callbacks can carry bursts for many tenants from one Meta address.
+        return None
     config = state.config
     bucket, maximum = limit_bucket(scope, config)
     try:

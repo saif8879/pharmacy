@@ -21,6 +21,22 @@ CREATE TABLE tenants (
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE tenant_whatsapp_configs (
+    tenant_id            UUID PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+    phone_number_id      VARCHAR(32) NOT NULL UNIQUE,
+    waba_id              VARCHAR(32) NOT NULL,
+    encrypted_access_token TEXT NOT NULL,
+    verify_token         VARCHAR(64) NOT NULL UNIQUE,
+    is_enabled           BOOLEAN NOT NULL DEFAULT FALSE,
+    auto_send_invoice    BOOLEAN NOT NULL DEFAULT FALSE,
+    refill_reminder_days INTEGER NOT NULL DEFAULT 30,
+    template_language    VARCHAR(16) NOT NULL DEFAULT 'en_US',
+    invoice_template     VARCHAR(100),
+    refill_template      VARCHAR(100),
+    payment_due_template VARCHAR(100),
+    CONSTRAINT ck_whatsapp_refill_days CHECK (refill_reminder_days BETWEEN 1 AND 365)
+);
+
 CREATE TABLE branches (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
@@ -291,6 +307,7 @@ CREATE TABLE sales (
     family_member_id    UUID REFERENCES customer_family_members(id),
     doctor_id           UUID REFERENCES doctors(id),
     status              sale_status NOT NULL DEFAULT 'completed',
+    source              VARCHAR(20) NOT NULL DEFAULT 'pos',
     subtotal            NUMERIC(12,2) NOT NULL DEFAULT 0,
     discount_total      NUMERIC(12,2) NOT NULL DEFAULT 0,
     tax_total           NUMERIC(12,2) NOT NULL DEFAULT 0,
@@ -372,6 +389,7 @@ CREATE TABLE audit_logs (
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX idx_audit_tenant_time ON audit_logs (tenant_id, created_at DESC);
+CREATE UNIQUE INDEX idx_audit_whatsapp_receipt ON audit_logs (tenant_id, entity_id) WHERE action = 'whatsapp.inbound';
 
 CREATE TABLE notifications (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),

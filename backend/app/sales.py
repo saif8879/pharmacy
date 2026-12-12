@@ -10,6 +10,7 @@ from app.dependencies import Repository, TenantContext, require_roles
 from app.masters import PageLimit, PageOffset, master_data, master_or_404
 from app.models import Branch, Customer, CustomerFamilyMember, Doctor, Item, ItemBatch, Sale, SaleItem, Tenant
 from app.transaction_schemas import ResumeSale, ReturnInput, SaleCreate, SaleTender
+from app.whatsapp_queue import queue_completed_invoice
 from app.transactions import (
     ZERO, after_commit, branch_document, branch_id_for, change_stock, commit, date_range,
     document_detail, ledger, lock_batches, lock_branch, money, page, payment_total, prorate,
@@ -139,9 +140,7 @@ async def sale_detail(repo, sale):
     return result
 
 
-async def save_sale(payload: SaleCreate, request: Request, actor: TenantContext, repo: Repository, *,
-                    actor_type: str = "user"):
-    branch_id = await lock_branch(repo, actor)
+async def stage_sale(payload, repo, branch_id, created_by, *, source="pos"):
     await validate_people(repo, payload.customer_id, payload.family_member_id, payload.doctor_id)
     fields = await validate_custom_fields(repo, "sale", payload.custom_fields)
     ids = {line.batch_id for line in payload.lines}
@@ -155,11 +154,19 @@ async def save_sale(payload: SaleCreate, request: Request, actor: TenantContext,
     sale = Sale(
         id=uuid4(), branch_id=branch_id, invoice_no=f"H-{uuid4()}", status="held",
         customer_id=payload.customer_id, family_member_id=payload.family_member_id,
-        doctor_id=payload.doctor_id, custom_fields=fields, created_by=actor.user_id,
+        doctor_id=payload.doctor_id, custom_fields=fields, created_by=created_by, source=source,
     )
     repo.add(sale)
     await repo.session.flush()
     lines = await build_lines(repo, sale, payload.lines, batches)
+    return sale, lines, batches
+
+
+async def save_sale(payload: SaleCreate, request: Request, actor: TenantContext, repo: Repository, *,
+                    actor_type: str = "user"):
+    branch_id = await lock_branch(repo, actor)
+    source = "whatsapp" if actor_type == "whatsapp_agent" else "pos"
+    sale, lines, batches = await stage_sale(payload, repo, branch_id, actor.user_id, source=source)
     if payload.status == "completed":
         await complete_sale(repo, actor, sale, lines, batches, payload.payments)
     await record_transaction(repo, request, actor, sale, entity="sale", action=f"sale.{sale.status}",
@@ -168,6 +175,7 @@ async def save_sale(payload: SaleCreate, request: Request, actor: TenantContext,
     result = await sale_detail(repo, sale)
     if sale.status == "completed":
         result["warnings"] = await after_commit(request, repo, branch_id, {batch.item_id for batch in batches.values()})
+        await queue_completed_invoice(request, repo, sale, result["warnings"])
     return result
 
 
@@ -199,6 +207,7 @@ async def resume_sale(sale_id: UUID, payload: ResumeSale, request: Request, acto
     await commit(repo)
     result = await sale_detail(repo, sale)
     result["warnings"] = await after_commit(request, repo, branch_id, {batch.item_id for batch in batches.values()})
+    await queue_completed_invoice(request, repo, sale, result["warnings"])
     return result
 
 
