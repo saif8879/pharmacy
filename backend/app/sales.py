@@ -215,8 +215,9 @@ async def discard_sale(sale_id: UUID, request: Request, actor: Seller, repo: Rep
     return Response(status_code=204)
 
 
-@router.post("/{sale_id}/return")
-async def return_sale(sale_id: UUID, payload: ReturnInput, request: Request, actor: Seller, repo: Repository):
+async def stage_sale_return(
+    sale_id: UUID, payload: ReturnInput, request: Request, actor: TenantContext, repo: Repository,
+) -> tuple[Sale, set[UUID]]:
     branch_id = await lock_branch(repo, actor)
     sale = await branch_document(repo, Sale, branch_id, sale_id, lock=True)
     if sale.status not in ("completed", "partially_returned"):
@@ -249,9 +250,15 @@ async def return_sale(sale_id: UUID, payload: ReturnInput, request: Request, act
         repo, request, actor, sale, entity="sale", action="sale.return", before=before,
         details={"reason": payload.reason, "returned_lines": [entry.model_dump() for entry in payload.lines]},
     )
+    return sale, {batch.item_id for batch in batches.values()}
+
+
+@router.post("/{sale_id}/return")
+async def return_sale(sale_id: UUID, payload: ReturnInput, request: Request, actor: Seller, repo: Repository):
+    sale, item_ids = await stage_sale_return(sale_id, payload, request, actor, repo)
     await commit(repo)
     result = await sale_detail(repo, sale)
-    result["warnings"] = await after_commit(request, repo, branch_id, {batch.item_id for batch in batches.values()})
+    result["warnings"] = await after_commit(request, repo, sale.branch_id, item_ids)
     return result
 
 

@@ -10,7 +10,7 @@ import pytest
 from app.custom_fields import cache_key
 from app.models import ItemBatch
 from app.repository import TenantRepository
-from app.search import TypesenseClient
+from app.search import MEDICINES_SCHEMA, TypesenseClient
 from app.settings import Settings
 from test_phase2 import BASE, api, auth, checked, signup
 
@@ -100,6 +100,8 @@ class SearchTransport:
     def __call__(self, request):
         path = request.url.path
         params = request.url.params
+        if request.method == "GET" and path == "/collections/medicines":
+            return httpx.Response(200, json=MEDICINES_SCHEMA)
         if path.endswith("/import"):
             rows = [json.loads(line) for line in request.content.splitlines()]
             self.documents.update({row["id"]: row for row in rows})
