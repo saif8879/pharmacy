@@ -7,7 +7,7 @@ from sqlalchemy import case, func, select
 from app.audit import record_audit_log
 from app.dependencies import Context, Repository, TenantContext, require_roles
 from app.masters import PageLimit, PageOffset, SearchText, filter_text, master_data
-from app.models import Item, ItemBatch
+from app.models import Item, ItemBatch, StockLedger
 from app.transaction_schemas import Adjustment
 from app.transactions import after_commit, branch_id_for, change_stock, commit, lock_batches, lock_branch, page
 
@@ -84,6 +84,16 @@ async def near_expiry(
         ItemBatch.expiry_date >= func.current_date(), ItemBatch.expiry_date <= func.current_date() + days,
     )
     return await page(repo, query, (ItemBatch.expiry_date, ItemBatch.id), limit, offset)
+
+
+@router.get("/stock-history")
+async def stock_history(
+    context: Context, repo: Repository, item_id: UUID, branch_id: UUID | None = None,
+    limit: PageLimit = 25, offset: PageOffset = 0,
+):
+    branch = await branch_id_for(repo, context, branch_id)
+    query = repo.select(StockLedger).where(StockLedger.branch_id == branch, StockLedger.item_id == item_id)
+    return await page(repo, query, (StockLedger.created_at.desc(), StockLedger.id.desc()), limit, offset)
 
 
 @router.post("/adjustments", status_code=201)

@@ -8,7 +8,7 @@ from pydantic import Field, StringConstraints, TypeAdapter, ValidationError, mod
 from redis.exceptions import RedisError
 
 from app.admin import apply_changes, audit_change, commit, lock_tenant
-from app.dependencies import Owner, Repository
+from app.dependencies import Context, Owner, Repository
 from app.medicine_index import reindex_items
 from app.models import CustomFieldDefinition, Tenant
 from app.repository import TenantRepository
@@ -144,7 +144,16 @@ async def validate_custom_fields(
 
 
 @router.get("")
-async def list_definitions(entity_type: Entity, request: Request, repo: Repository) -> list[Definition]:
+async def list_definitions(
+    entity_type: Entity, request: Request, repo: Repository, context: Context, include_inactive: bool = False,
+) -> list[Definition]:
+    if include_inactive:
+        if context.role != "owner_admin":
+            raise HTTPException(403, "Only owners can list inactive custom fields")
+        rows = await repo.session.scalars(repo.select(CustomFieldDefinition).where(
+            CustomFieldDefinition.entity_type == entity_type,
+        ).order_by(CustomFieldDefinition.display_order, CustomFieldDefinition.field_key))
+        return [Definition.model_validate(row) for row in rows]
     redis = request.app.state.redis
     key = cache_key(repo.tenant_id, entity_type)
     try:
