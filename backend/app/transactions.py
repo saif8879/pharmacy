@@ -120,18 +120,23 @@ def ledger(repo, branch_id, party_type, party_id, reference_type, reference_id, 
         ))
 
 
-async def record_transaction(repo, request, actor, document, *, entity, action, details=None, before=None):
+async def record_transaction(repo, request, actor, document, *, entity, action, details=None, before=None,
+                             actor_type="user"):
     await record_audit_log(
-        repo, request, user_id=actor.user_id, action=action, entity_type=entity, entity_id=document.id,
+        repo, request, user_id=actor.user_id, actor_type=actor_type, action=action, entity_type=entity, entity_id=document.id,
         old_values=before, new_values={**master_data(document), **(details or {})},
     )
+
+
+def kpi_cache_key(tenant_id: UUID, branch_id: UUID) -> str:
+    return f"kpi:{tenant_id}:{branch_id}:today"
 
 
 async def after_commit(request: Request, repo: Repository, branch_id: UUID, item_ids: set[UUID]) -> list[str]:
     warnings = []
     state = request.app.state
     try:
-        await state.redis.delete(f"kpi:{repo.tenant_id}:{branch_id}:today")
+        await state.redis.delete(kpi_cache_key(repo.tenant_id, branch_id))
     except RedisError:
         warnings.append("kpi_cache_invalidation_failed")
     if not item_ids:

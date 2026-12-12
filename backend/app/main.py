@@ -13,14 +13,18 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from app.admin import router as admin_router
 from app.auth import router as auth_router
 from app.custom_fields import router as custom_fields_router
+from app.dashboard import router as dashboard_router
+from app.exports import router as exports_router
 from app.finance import router as finance_router
 from app.inventory import router as inventory_router
 from app.masters import router as masters_router
 from app.purchases import router as purchases_router
+from app.reports import router as reports_router
 from app.sales import router as sales_router
 from app.search import TypesenseClient
 from app.search_routes import router as search_router
 from app.settings import Settings
+from app.whatsapp import router as whatsapp_router
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +79,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(inventory_router)
     app.include_router(sales_router)
     app.include_router(finance_router)
+    app.include_router(dashboard_router)
+    app.include_router(reports_router)
+    app.include_router(exports_router)
+    app.include_router(whatsapp_router)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, error: RequestValidationError) -> JSONResponse:

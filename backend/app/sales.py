@@ -139,8 +139,8 @@ async def sale_detail(repo, sale):
     return result
 
 
-@router.post("", status_code=201)
-async def create_sale(payload: SaleCreate, request: Request, actor: Seller, repo: Repository):
+async def save_sale(payload: SaleCreate, request: Request, actor: TenantContext, repo: Repository, *,
+                    actor_type: str = "user"):
     branch_id = await lock_branch(repo, actor)
     await validate_people(repo, payload.customer_id, payload.family_member_id, payload.doctor_id)
     fields = await validate_custom_fields(repo, "sale", payload.custom_fields)
@@ -162,12 +162,18 @@ async def create_sale(payload: SaleCreate, request: Request, actor: Seller, repo
     lines = await build_lines(repo, sale, payload.lines, batches)
     if payload.status == "completed":
         await complete_sale(repo, actor, sale, lines, batches, payload.payments)
-    await record_transaction(repo, request, actor, sale, entity="sale", action=f"sale.{sale.status}")
+    await record_transaction(repo, request, actor, sale, entity="sale", action=f"sale.{sale.status}",
+                             actor_type=actor_type)
     await commit(repo)
     result = await sale_detail(repo, sale)
     if sale.status == "completed":
         result["warnings"] = await after_commit(request, repo, branch_id, {batch.item_id for batch in batches.values()})
     return result
+
+
+@router.post("", status_code=201)
+async def create_sale(payload: SaleCreate, request: Request, actor: Seller, repo: Repository):
+    return await save_sale(payload, request, actor, repo)
 
 
 @router.get("/held")
