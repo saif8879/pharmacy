@@ -1,0 +1,119 @@
+from datetime import UTC, datetime
+
+from fastapi import APIRouter, HTTPException, Request, Response
+from redis.exceptions import RedisError
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+
+from app.audit import record_audit_log
+from app.dependencies import Context, Repository, Session, accessible_branches, active_identity
+from app.models import Branch, Tenant, User
+from app.repository import TenantRepository
+from app.schemas import BranchProfile, CurrentProfile, Login, Refresh, Signup, TenantProfile, UserProfile
+from app.security import (
+    TokenClaims, TokenPair, decode_token, hash_password, issue_tokens, session_key,
+    unauthorized, verify_password,
+)
+
+router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
+
+
+async def respond_with_tokens(
+    request: Request, response: Response, user: User, *, previous: TokenClaims | None = None,
+) -> TokenPair:
+    response.headers["Cache-Control"] = "no-store"
+    state = request.app.state
+    try:
+        return await issue_tokens(user, state.config, state.redis, previous=previous)
+    except RedisError as error:
+        raise HTTPException(503, "Session service unavailable") from error
+
+
+@router.post("/signup", status_code=201)
+async def signup(payload: Signup, request: Request, response: Response, session: Session) -> TokenPair:
+    email = payload.email.lower()
+    password_hash = await hash_password(payload.password)
+    try:
+        async with session.begin():
+            tenant = Tenant(name=payload.pharmacy_name, pharmcode=payload.pharmcode)
+            session.add(tenant)
+            await session.flush()
+            repo = TenantRepository(session, tenant.id)
+            branch = Branch(name=payload.branch_name)
+            user = User(
+                full_name=payload.full_name, email=email, phone=payload.phone,
+                password_hash=password_hash, role="owner_admin",
+            )
+            repo.add(branch)
+            repo.add(user)
+            await session.flush()
+            tenant.settings = {"default_branch_id": str(branch.id)}
+            await record_audit_log(
+                repo, request, user_id=user.id, action="signup", entity_type="tenant", entity_id=tenant.id,
+                new_values={"pharmcode": tenant.pharmcode},
+            )
+            tokens = await respond_with_tokens(request, response, user)
+    except IntegrityError as error:
+        if getattr(error.orig, "sqlstate", None) != "23505":
+            raise
+        raise HTTPException(409, "Pharmacy code is already in use") from error
+
+    return tokens
+
+
+@router.post("/login")
+async def login(payload: Login, request: Request, response: Response, session: Session) -> TokenPair:
+    tenant_id = await session.scalar(select(Tenant.id).where(
+        Tenant.pharmcode == payload.pharmcode, Tenant.is_active.is_(True),
+    ))
+    if tenant_id is None:
+        await verify_password(payload.password, None)
+        raise unauthorized()
+
+    repo = TenantRepository(session, tenant_id)
+    identifier = (
+        func.lower(User.email) == payload.email.lower() if payload.email else User.phone == payload.phone
+    )
+    matches = (await session.scalars(repo.select(User).where(
+        User.is_active.is_(True), identifier,
+    ).limit(2))).all()
+    user = matches[0] if len(matches) == 1 else None
+
+    if not await verify_password(payload.password, user.password_hash if user else None) or user is None:
+        raise unauthorized()
+
+    previous_login = user.last_login_at
+    user.last_login_at = datetime.now(UTC)
+    await record_audit_log(
+        repo, request, user_id=user.id, action="login", entity_type="user", entity_id=user.id,
+        old_values={"last_login_at": previous_login}, new_values={"last_login_at": user.last_login_at},
+    )
+    tokens = await respond_with_tokens(request, response, user)
+    await session.commit()
+    return tokens
+
+
+@router.post("/refresh")
+async def refresh(payload: Refresh, request: Request, response: Response, session: Session) -> TokenPair:
+    claims = decode_token(payload.refresh_token, "refresh", request.app.state.config)
+    _, user = await active_identity(session, claims)
+    return await respond_with_tokens(request, response, user, previous=claims)
+
+
+@router.post("/logout", status_code=204)
+async def logout(payload: Refresh, request: Request) -> Response:
+    claims = decode_token(payload.refresh_token, "refresh", request.app.state.config)
+    try:
+        await request.app.state.redis.delete(session_key(claims.tenant_id, claims.sub, claims.jti))
+    except RedisError as error:
+        raise HTTPException(503, "Session service unavailable") from error
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/me")
+async def me(context: Context, repo: Repository) -> CurrentProfile:
+    branches = await repo.session.scalars(accessible_branches(repo, context.user))
+    return CurrentProfile(
+        user=UserProfile.model_validate(context.user), tenant=TenantProfile.model_validate(context.tenant),
+        active_branch_id=context.branch_id, branches=[BranchProfile.model_validate(branch) for branch in branches],
+    )

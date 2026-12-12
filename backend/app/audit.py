@@ -1,0 +1,35 @@
+from ipaddress import ip_address
+from uuid import UUID
+
+from fastapi import Request
+from fastapi.encoders import jsonable_encoder
+
+from app.models import AuditLog
+from app.repository import TenantRepository
+
+
+async def record_audit_log(
+    repo: TenantRepository,
+    request: Request,
+    *,
+    user_id: UUID | None,
+    action: str,
+    entity_type: str,
+    entity_id: UUID | None = None,
+    old_values: dict | None = None,
+    new_values: dict | None = None,
+    actor_type: str = "user",
+) -> None:
+    address = None
+    if request.client:
+        try:
+            address = ip_address(request.client.host)
+        except ValueError:
+            pass
+    repo.add(AuditLog(
+        user_id=user_id, actor_type=actor_type, action=action,
+        entity_type=entity_type, entity_id=entity_id,
+        old_values=jsonable_encoder(old_values), new_values=jsonable_encoder(new_values),
+        ip_address=address,
+    ))
+    await repo.session.flush()

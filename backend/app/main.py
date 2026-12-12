@@ -4,9 +4,14 @@ from contextlib import AsyncExitStack, asynccontextmanager
 
 import httpx
 from fastapi import FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from app.admin import router as admin_router
+from app.auth import router as auth_router
 
 from app.search import TypesenseClient
 from app.settings import Settings
@@ -48,11 +53,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             typesense = TypesenseClient(http)
             await typesense.initialize()
             app.state.engine = engine
+            app.state.sessions = async_sessionmaker(engine, expire_on_commit=False)
+            app.state.config = config
             app.state.redis = redis
             app.state.typesense = typesense
             yield
 
     app = FastAPI(title="Pharmacy Cloud", lifespan=lifespan)
+    app.include_router(auth_router)
+    app.include_router(admin_router)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, error: RequestValidationError) -> JSONResponse:
+        # Validation errors can include the raw request values, including credentials.
+        detail = [
+            {key: issue[key] for key in ("type", "loc", "msg")}
+            for issue in error.errors()
+        ]
+        return JSONResponse(status_code=422, content={"detail": detail})
 
     @app.get("/api/v1/health")
     async def health(request: Request, response: Response):

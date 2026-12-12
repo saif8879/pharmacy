@@ -9,11 +9,10 @@ from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
-from starlette.requests import Request
 
-from app.dependencies import TenantPrincipal, require_principal, require_roles
+from app.dependencies import TenantContext, require_roles
 from app.main import create_app
-from app.models import Branch, Item, ItemBatch, Tenant
+from app.models import Branch, Item, ItemBatch, Tenant, User
 from app.repository import TenantRepository
 from app.settings import Settings
 
@@ -25,17 +24,11 @@ live_postgres = pytest.mark.skipif(
 
 
 def test_role_guard():
-    request = Request({"type": "http", "headers": [(b"x-tenant-id", str(uuid4()).encode())]})
-    with pytest.raises(HTTPException) as missing:
-        require_principal(request)
-    assert missing.value.status_code == 401
-
-    request.state.tenant_principal = TenantPrincipal(uuid4(), "cashier")
-    principal = require_principal(request)
+    context = TenantContext(Tenant(id=uuid4()), User(id=uuid4(), role="cashier"), uuid4())
     with pytest.raises(HTTPException) as forbidden:
-        require_roles("owner_admin")(principal)
+        require_roles("owner_admin")(context)
     assert forbidden.value.status_code == 403
-    assert require_roles("cashier")(principal) == principal
+    assert require_roles("cashier")(context) == context
 
 
 def test_repository_scopes_reads_and_inserts():

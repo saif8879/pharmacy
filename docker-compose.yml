@@ -32,6 +32,7 @@ services:
   backend:
     build: ./backend
     environment:
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}

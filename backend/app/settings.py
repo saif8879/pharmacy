@@ -1,4 +1,6 @@
-from pydantic import SecretStr
+from typing import Annotated
+
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings
 from sqlalchemy import URL
 
@@ -12,6 +14,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://redis:6379/0"
     typesense_url: str = "http://typesense:8108"
     typesense_api_key: SecretStr
+    jwt_secret: Annotated[SecretStr, Field(min_length=32)]
 
     @property
     def database_url(self) -> URL:
