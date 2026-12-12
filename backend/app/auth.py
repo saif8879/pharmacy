@@ -24,9 +24,12 @@ async def respond_with_tokens(
     response.headers["Cache-Control"] = "no-store"
     state = request.app.state
     try:
-        return await issue_tokens(user, state.config, state.redis, previous=previous)
+        tokens = await issue_tokens(user, state.config, state.redis, previous=previous)
     except RedisError as error:
         raise HTTPException(503, "Session service unavailable") from error
+    request.state.tenant_id = str(user.tenant_id)
+    request.state.user_id = str(user.id)
+    return tokens
 
 
 @router.post("/signup", status_code=201)

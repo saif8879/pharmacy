@@ -104,14 +104,15 @@ type Options = { method?: string; body?: unknown; signal?: AbortSignal; anonymou
 async function responseFor(path: string, options: Options = {}): Promise<Response> {
   const snapshot = options.anonymous ? null : auth
   const branch = options.branch ?? snapshot?.branch
+  const multipart = options.body instanceof FormData ? options.body : undefined
   const send = (tokens?: Tokens) => fetch(`/api/v1${path}`, {
     method: options.method ?? 'GET', signal: options.signal,
     headers: {
-      ...(options.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      ...(options.body === undefined || multipart ? {} : { 'Content-Type': 'application/json' }),
       ...(tokens ? { Authorization: `Bearer ${tokens.access_token}` } : {}),
       ...(tokens && branch ? { 'X-Branch-ID': branch } : {}),
     },
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+    body: multipart ?? (options.body === undefined ? undefined : JSON.stringify(options.body)),
   })
   let response = await send(snapshot?.tokens)
   if (response.status === 401 && snapshot && await renew(snapshot) && auth?.scope === snapshot.scope) {
@@ -129,12 +130,12 @@ export async function api<T = unknown>(path: string, options?: Options): Promise
   return response.status === 204 ? undefined as T : response.json() as Promise<T>
 }
 
-export function useApi<T>(path: string | null, staleTime?: number) {
+export function useApi<T>(path: string | null, staleTime?: number, refetchInterval?: number) {
   const session = useAuth()
   return useQuery({
     queryKey: ['api', session?.scope, session?.branch, path],
     queryFn: ({ signal }) => api<T>(path!, { signal, branch: session?.branch }),
-    enabled: !!path && !!session, staleTime,
+    enabled: !!path && !!session, staleTime, refetchInterval,
   })
 }
 

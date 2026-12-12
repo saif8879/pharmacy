@@ -20,7 +20,7 @@ five services from the repository root with one command:
 docker compose up -d --build
 ```
 
-The backend applies Alembic on startup. Once the health URL returns HTTP 200,
+The backend applies Alembic on startup. Once the readiness URL returns HTTP 200,
 you can explicitly check or apply migrations and load the demo:
 
 ```sh
@@ -44,6 +44,7 @@ fails, bring Typesense back up and rerun the seed.
 | Wellness workspace | [http://localhost:5173/wellness-pune](http://localhost:5173/wellness-pune) |
 | FastAPI documentation | [http://localhost:8000/docs](http://localhost:8000/docs) |
 | Service health | [http://localhost:8000/api/v1/health](http://localhost:8000/api/v1/health) |
+| Service readiness | [http://localhost:8000/api/v1/ready](http://localhost:8000/api/v1/ready) |
 
 ## Demo logins
 
@@ -78,6 +79,27 @@ password through `PHARMACY_DEMO_PASSWORD` on the seed process.
 
 Demo product labels, patient details, GST rates, and prices are fictional.
 
+## Inventory operations
+
+- **Import medicines** in Inventory downloads a CSV template with the tenant's
+  active item and batch custom fields. Upload a UTF-8 CSV or the first sheet of
+  an XLSX workbook. Use one row per medicine and optional opening batch, with
+  `item_code` as the matching key. Use ISO dates and separate multi-select values
+  with `|`. Blank item cells preserve existing values. Preview validates the
+  file before any changes are saved. Import saves valid rows and offers a CSV
+  of the remaining errors. An existing opening batch receives no additional quantity.
+- **Reorder suggestions** uses branch stock that hasn't expired and net sales
+  over the last 30 days. It targets 14 days of stock or one unit above the
+  reorder level, whichever is higher. Select medicines from one supplier to
+  prefill a purchase, then enter the invoice and batch details to save it.
+- **Print barcode labels** from an inventory item, a batch, or a completed
+  purchase. Set copies for each batch. Match the printer's paper setting to
+  A4 or a 58 mm thermal roll.
+- The **Alerts** bell checks the active branch every minute while the app is
+  open. **Check now** refreshes it on demand. Supplier payables use the supplier's
+  payment terms, such as `Net 15` or `Due on receipt`. Missing or unrecognized
+  terms use 30 days.
+
 ## Verify the stack
 
 ```sh
@@ -98,3 +120,8 @@ docker compose logs --tail=100 backend postgres redis typesense frontend
 
 Stop the local services with `docker compose down`. The PostgreSQL and Typesense
 named volumes retain the demo data.
+
+## Production deployment
+
+Follow the [deployment runbook](docs/DEPLOYMENT.md) for production Compose, TLS,
+environment settings, backups, restores, and rollback.

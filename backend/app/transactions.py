@@ -7,7 +7,7 @@ from fastapi import HTTPException, Request
 from redis.exceptions import RedisError
 from sqlalchemy import func, select
 
-from app.admin import commit
+from app.admin import commit as commit
 from app.audit import record_audit_log
 from app.dependencies import Repository, TenantContext, accessible_branches
 from app.masters import master_data

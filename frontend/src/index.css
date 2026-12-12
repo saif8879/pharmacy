@@ -113,7 +113,15 @@
   kbd { @apply ml-auto shrink-0 rounded border border-line bg-white px-1.5 py-0.5 text-xs; }
   .mobile-menu { display: none; }
   .bell { @apply relative; }
-  .bell > span { @apply absolute right-1.5 top-1.5 h-2 w-2 rounded-full border border-white bg-danger; }
+  .notification-count { @apply absolute -right-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full border border-white bg-danger px-1 text-[10px] font-bold text-white; }
+  .notification-list { @apply grid gap-2; }
+  .notification-list li { @apply flex items-start gap-3 rounded-lg border border-line p-3; }
+  .notification-list li[data-unread="true"] { @apply border-brand-deep/20 bg-emerald-50; }
+  .notification-list a { @apply inline-flex items-center gap-2; }
+  .import-drop { @apply grid min-h-36 cursor-pointer place-items-center gap-2 rounded-lg border-2 border-dashed border-line bg-slate-50 p-4 text-center text-muted; overflow-wrap: anywhere; }
+  .import-drop.dragging { @apply border-emerald-600 bg-emerald-50; }
+  .import-drop input { @apply max-w-full; }
+  .barcode-copy-list { @apply grid gap-3 sm:grid-cols-2; }
   .user-menu { @apply relative; }
   .user-menu summary { @apply flex cursor-pointer list-none items-center gap-2; }
   .user-menu summary::-webkit-details-marker { display: none; }
@@ -242,6 +250,12 @@
   .modal.drawer { width: 100%; border-radius: 0; }
   .modal-body { padding: 13px; }
 }
+.barcode-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 54mm), 1fr)); gap: 2mm; }
+.barcode-grid.barcode-thermal { grid-template-columns: minmax(0, 54mm); }
+.barcode-label { break-inside: avoid; display: grid; gap: 1mm; justify-items: center; border: 1px solid #ddd; padding: 2mm; color: #000; background: #fff; text-align: center; font-size: 8pt; overflow-wrap: anywhere; }
+.barcode-label strong { font-size: 10pt; }
+.barcode-label svg { display: block; max-width: 100%; height: auto; min-height: 10mm; }
+
 @media print {
   body > #root, .modal-heading, .invoice-dialog .form-actions, .invoice-dialog .notice { display: none !important; }
   dialog.invoice-dialog { position: static; display: block; width: 100%; max-width: none; max-height: none; margin: 0; border: 0; box-shadow: none; overflow: visible; }
@@ -250,4 +264,9 @@
   .invoice-paper { font-size: 11pt; color: black; }
   .invoice-paper.print-thermal { width: 72mm; font-size: 8pt; }
   .invoice-paper.print-thermal .table-wrap th, .invoice-paper.print-thermal .table-wrap td { padding: 2px; font-size: 7pt; }
+  dialog.barcode-dialog { position: static; display: block; width: 100%; max-width: none; max-height: none; margin: 0; border: 0; box-shadow: none; overflow: visible; }
+  dialog.barcode-dialog::backdrop, .barcode-controls { display: none !important; }
+  .barcode-dialog .modal-body { overflow: visible; padding: 0; }
+  .barcode-grid.barcode-a4 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .barcode-grid.barcode-thermal { grid-template-columns: 54mm; }
 }

@@ -1,20 +1,61 @@
-from typing import Annotated
+import re
+from typing import Annotated, Literal
+from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr
-from pydantic_settings import BaseSettings
+from pydantic import Field, SecretStr, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
 
 class Settings(BaseSettings):
+    model_config = SettingsConfigDict(hide_input_in_errors=True)
+
+    app_env: Literal["development", "production"] = "development"
+    allowed_origins: list[str] | None = None
+    sentry_dsn: SecretStr = SecretStr("")
+    rate_limit_window_seconds: int = Field(default=60, ge=1, le=3600)
+    rate_limit_api: int = Field(default=240, ge=1)
+    rate_limit_login: int = Field(default=12, ge=1)
+    rate_limit_signup: int = Field(default=5, ge=1)
     postgres_host: str = "postgres"
     postgres_port: int = 5432
     postgres_db: str = "pharmacy"
     postgres_user: str = "pharmacy"
     postgres_password: SecretStr
-    redis_url: str = "redis://redis:6379/0"
+    redis_url: str = Field(default="redis://redis:6379/0", repr=False)
     typesense_url: str = "http://typesense:8108"
     typesense_api_key: SecretStr
     jwt_secret: Annotated[SecretStr, Field(min_length=32)]
+
+    @model_validator(mode="after")
+    def enforce_deployment_settings(self):
+        production = self.app_env == "production"
+        if self.allowed_origins is None:
+            if production:
+                raise ValueError("Set ALLOWED_ORIGINS to explicit HTTPS origins in production")
+            self.allowed_origins = [f"http://{host}:5173" for host in ("localhost", "127.0.0.1")]
+        if production and not self.allowed_origins:
+            raise ValueError("Set ALLOWED_ORIGINS to explicit HTTPS origins in production")
+        for origin in self.allowed_origins:
+            try:
+                parsed = urlsplit(origin)
+                port = parsed.port
+            except ValueError:
+                raise ValueError("ALLOWED_ORIGINS entries must have valid hosts and ports") from None
+            if (parsed.scheme not in {"http", "https"} or port == 0 or parsed.username is not None
+                    or not re.fullmatch(r"[a-z\d.-]+|[a-f\d:]+", parsed.hostname or "", re.ASCII)
+                    or any(char.isspace() for char in origin)
+                    or origin != f"{parsed.scheme}://{parsed.netloc}"):
+                raise ValueError("ALLOWED_ORIGINS entries must be HTTP(S) origins without paths or wildcards")
+            if production and parsed.scheme != "https":
+                raise ValueError("ALLOWED_ORIGINS entries must be HTTPS origins in production")
+        if production and (
+            self.postgres_password.get_secret_value() == "local-postgres-password"
+            or self.typesense_api_key.get_secret_value() == "local-typesense-key-change-me"
+            or self.jwt_secret.get_secret_value() == "local-development-only-replace-with-a-random-secret"
+        ):
+            raise ValueError("Replace example secrets before starting in production")
+        return self
 
     @property
     def database_url(self) -> URL:

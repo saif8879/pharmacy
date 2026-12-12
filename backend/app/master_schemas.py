@@ -1,6 +1,5 @@
 from decimal import Decimal
 from typing import Annotated, Any, ClassVar
-from uuid import UUID
 
 from pydantic import Field, StringConstraints, model_validator
 

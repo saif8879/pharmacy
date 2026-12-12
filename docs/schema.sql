@@ -372,3 +372,22 @@ CREATE TABLE audit_logs (
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX idx_audit_tenant_time ON audit_logs (tenant_id, created_at DESC);
+
+CREATE TABLE notifications (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    branch_id       UUID NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+    kind            VARCHAR(30) NOT NULL,
+    target_id       UUID NOT NULL,
+    item_id         UUID,
+    supplier_id     UUID,
+    expiry_band     INTEGER,
+    title           TEXT NOT NULL,
+    detail          TEXT NOT NULL,
+    is_active       BOOLEAN NOT NULL DEFAULT TRUE,
+    read_by         JSONB NOT NULL DEFAULT '[]'::jsonb,
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT uq_notifications_target UNIQUE (tenant_id, branch_id, kind, target_id)
+);
+CREATE INDEX idx_notifications_active ON notifications (tenant_id, branch_id, updated_at) WHERE is_active;

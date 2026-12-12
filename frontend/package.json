@@ -8,6 +8,7 @@
   },
   "dependencies": {
     "@tanstack/react-query": "^5.83.0",
+    "jsbarcode": "^3.12.3",
     "lucide-react": "^0.468.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
@@ -15,6 +16,7 @@
     "recharts": "^3.11.3"
   },
   "devDependencies": {
+    "@types/jsbarcode": "^3.11.4",
     "@types/node": "^22.0.0",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",

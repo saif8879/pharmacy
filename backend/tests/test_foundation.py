@@ -51,9 +51,10 @@ def test_health_with_live_services():
         app = create_app()
         async with app.router.lifespan_context(app):
             async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-                return await client.get("/api/v1/health")
+                return await client.get("/api/v1/health"), await client.get("/api/v1/ready")
 
-    response = asyncio.run(request_health())
+    live_response, response = asyncio.run(request_health())
+    assert live_response.status_code == 200 and live_response.json() == {"status": "healthy"}
     assert response.status_code == 200
     assert response.json() == {
         "status": "healthy",

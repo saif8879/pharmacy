@@ -573,6 +573,30 @@ class LedgerEntry(Base):
     )
 
 
+class Notification(Base):
+    __tablename__ = "notifications"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "branch_id", "kind", "target_id", name="uq_notifications_target"),
+        Index("idx_notifications_active", "tenant_id", "branch_id", "updated_at",
+              postgresql_where=text("is_active")),
+    )
+
+    id = mapped_column(UUID, primary_key=True, server_default=text("gen_random_uuid()"))
+    tenant_id = mapped_column(UUID, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    branch_id = mapped_column(UUID, ForeignKey("branches.id", ondelete="CASCADE"), nullable=False)
+    kind = mapped_column(String(30), nullable=False)
+    target_id = mapped_column(UUID, nullable=False)
+    item_id = mapped_column(UUID)
+    supplier_id = mapped_column(UUID)
+    expiry_band = mapped_column(Integer)
+    title = mapped_column(Text, nullable=False)
+    detail = mapped_column(Text, nullable=False)
+    is_active = mapped_column(Boolean, nullable=False, server_default=text("TRUE"))
+    read_by = mapped_column(JSONB, nullable=False, server_default=text("'[]'::jsonb"))
+    created_at = mapped_column(DateTime(timezone=True), nullable=False, server_default=text("NOW()"))
+    updated_at = mapped_column(DateTime(timezone=True), nullable=False, server_default=text("NOW()"))
+
+
 class AuditLog(Base):
     __tablename__ = "audit_logs"
     __table_args__ = (

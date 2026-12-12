@@ -1,6 +1,7 @@
 import asyncio
 
 from alembic import context
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.models import Base
@@ -16,7 +17,9 @@ def run_migrations(connection) -> None:
 async def migrate_online() -> None:
     engine = create_async_engine(Settings().database_url)
     try:
-        async with engine.connect() as connection:
+        async with engine.begin() as connection:
+            # Serialize migration runners using the same database and transaction.
+            await connection.execute(text("SELECT pg_advisory_xact_lock(781419723089726854)"))
             await connection.run_sync(run_migrations)
     finally:
         await engine.dispose()

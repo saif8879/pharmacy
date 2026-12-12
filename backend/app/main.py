@@ -5,6 +5,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 import httpx
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from redis.asyncio import Redis
 from sqlalchemy import text
@@ -12,13 +13,18 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.admin import router as admin_router
 from app.auth import router as auth_router
+from app.barcode_labels import router as barcode_labels_router
 from app.custom_fields import router as custom_fields_router
 from app.dashboard import router as dashboard_router
 from app.exports import router as exports_router
 from app.finance import router as finance_router
+from app.imports import router as imports_router
 from app.inventory import router as inventory_router
 from app.masters import router as masters_router
+from app.notifications import router as notifications_router
+from app.operations import OperationalMiddleware, configure_logging, start_error_tracking
 from app.purchases import router as purchases_router
+from app.reorder import router as reorder_router
 from app.reports import router as reports_router
 from app.sales import router as sales_router
 from app.search import TypesenseClient
@@ -45,9 +51,14 @@ async def check_service(name, probe) -> str:
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
+    config = settings or Settings()
+    production = config.app_env == "production"
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        config = settings or Settings()
+        if production:
+            configure_logging()
+        start_error_tracking(config)
         async with AsyncExitStack() as stack:
             engine = create_async_engine(config.database_url, pool_pre_ping=True)
             stack.push_async_callback(engine.dispose)
@@ -64,12 +75,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             await typesense.initialize()
             app.state.engine = engine
             app.state.sessions = async_sessionmaker(engine, expire_on_commit=False)
-            app.state.config = config
             app.state.redis = redis
             app.state.typesense = typesense
             yield
 
-    app = FastAPI(title="Pharmacy Cloud", lifespan=lifespan)
+    app = FastAPI(
+        title="Pharmacy Cloud", lifespan=lifespan, docs_url=None if production else "/docs",
+        redoc_url=None if production else "/redoc", openapi_url=None if production else "/openapi.json",
+    )
+    app.state.config = config
+    app.add_middleware(OperationalMiddleware)
+    app.add_middleware(
+        CORSMiddleware, allow_origins=config.allowed_origins, allow_methods=["GET", "POST", "PATCH", "DELETE", "PUT"],
+        allow_headers=["Authorization", "Content-Type", "X-Branch-ID"], expose_headers=["X-Request-ID", "Retry-After"],
+    )
     app.include_router(auth_router)
     app.include_router(admin_router)
     app.include_router(custom_fields_router)
@@ -77,6 +96,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(search_router)
     app.include_router(purchases_router)
     app.include_router(inventory_router)
+    app.include_router(imports_router)
+    app.include_router(reorder_router)
+    app.include_router(barcode_labels_router)
+    app.include_router(notifications_router)
     app.include_router(sales_router)
     app.include_router(finance_router)
     app.include_router(dashboard_router)
@@ -88,13 +111,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def validation_error(request: Request, error: RequestValidationError) -> JSONResponse:
         # Validation errors can include the raw request values, including credentials.
         detail = [
-            {key: issue[key] for key in ("type", "loc", "msg")}
+            {"type": issue["type"], "loc": issue["loc"], "msg": "Invalid value" if production else issue["msg"]}
             for issue in error.errors()
         ]
         return JSONResponse(status_code=422, content={"detail": detail})
 
     @app.get("/api/v1/health")
-    async def health(request: Request, response: Response):
+    async def health():
+        return {"status": "healthy"}
+
+    @app.get("/api/v1/ready")
+    async def ready(request: Request, response: Response):
         state = request.app.state
         postgres, redis, typesense = await asyncio.gather(
             check_service("postgres", lambda: postgres_healthy(state.engine)),

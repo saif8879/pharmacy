@@ -79,6 +79,8 @@ async def get_current_context(
     config = request.app.state.config
     claims = decode_token(credentials.credentials, "access", config)
     tenant, user = await active_identity(session, claims)
+    request.state.tenant_id = str(tenant.id)
+    request.state.user_id = str(user.id)
     repo = TenantRepository(session, tenant.id)
 
     if user.role != "owner_admin" and user.branch_id is None:

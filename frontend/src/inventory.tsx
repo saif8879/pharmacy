@@ -1,11 +1,13 @@
-import { useState } from 'react'
-import { PackagePlus, Pencil, Plus, SlidersHorizontal } from 'lucide-react'
+import { lazy, Suspense, useState } from 'react'
+import { PackagePlus, Pencil, Plus, Printer, SlidersHorizontal, Upload } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
 import { can, label, pathWith, roles, useApi, useWrite, type Page, type Profile, type RecordRow, type Row } from './api'
 import { asText, Badge, Button, dateColumn, dynamicColumns, Empty, ErrorLine, Field, Input, Loading, Modal, moneyColumn, PageTitle, Pagination, SearchBox, Table, Tabs, useDefinitions } from './ui'
 import { MasterDrawer } from './directories'
+import { MedicineImport, ReorderSuggestions } from './inventory-tools'
 
-const views = [{ id: 'all', label: 'All items' }, { id: 'batches', label: 'Batch view' }, { id: 'low', label: 'Low stock' }, { id: 'expiry', label: 'Near expiry' }, { id: 'adjust', label: 'Stock adjustment' }]
+const BarcodeLabels = lazy(() => import('./barcode-labels'))
+const views = [{ id: 'all', label: 'All items' }, { id: 'batches', label: 'Batch view' }, { id: 'low', label: 'Low stock' }, { id: 'expiry', label: 'Near expiry' }, { id: 'adjust', label: 'Stock adjustment' }, { id: 'reorder', label: 'Reorder suggestions' }]
 export function Inventory({ profile }: { profile: Profile }) {
   const [params, setParams] = useSearchParams()
   const [query, setQuery] = useState('')
@@ -14,15 +16,21 @@ export function Inventory({ profile }: { profile: Profile }) {
   const [offset, setOffset] = useState(0)
   const [editor, setEditor] = useState<'new' | 'edit'>()
   const [adjust, setAdjust] = useState(false)
+  const [importing, setImporting] = useState(false)
+  const [labels, setLabels] = useState<string>()
   const [message, setMessage] = useState('')
   const view = params.get('view') ?? 'all'
   const id = params.get('id')
   const writable = can(profile.user.role, roles.stock)
-  const viewOptions = writable ? views : views.filter(option => option.id !== 'adjust')
+  const buying = can(profile.user.role, roles.purchases)
+  const viewOptions = views.filter(option => (option.id !== 'adjust' || writable) && (option.id !== 'reorder' || buying))
+  const reorderBranch = view === 'reorder' && buying ? profile.active_branch_id : undefined
+  const branchName = profile.branches.find(branch => branch.id === profile.active_branch_id)?.name
+  const print = (itemId?: string, batchId?: string) => setLabels(pathWith('/inventory/barcode-labels', { item_id: itemId, batch_id: batchId }))
   const batchView = view === 'batches' || view === 'expiry'
   const defs = useDefinitions('item')
   const batchDefs = useDefinitions('batch')
-  const list = useApi<Page<RecordRow>>(pathWith(
+  const list = useApi<Page<RecordRow>>(reorderBranch ? null : pathWith(
     view === 'low' ? '/inventory/low-stock' : view === 'expiry' ? '/inventory/near-expiry' : view === 'batches' ? '/inventory/batches' : '/inventory',
     { q: batchView ? undefined : query, item_id: view === 'batches' ? batchItem : undefined, days: view === 'expiry' ? days : undefined, offset, limit: 20 },
   ))
@@ -32,6 +40,7 @@ export function Inventory({ profile }: { profile: Profile }) {
   const history = useApi<Page<Row>>(id ? pathWith('/inventory/stock-history', { item_id: id, limit: 15 }) : null)
   const columns = batchView ? [
     { key: 'batch_no', label: 'Batch' }, dateColumn('expiry_date', 'Expiry'), { key: 'qty_on_hand', label: 'Stock' }, moneyColumn('sale_rate', 'Rate'), ...dynamicColumns(batchDefs.data),
+    { key: 'print', label: 'Labels', render: (row: Row) => <Button variant="quiet" aria-label={`Print labels for ${asText(row.batch_no)}`} onClick={event => { event.stopPropagation(); print(undefined, asText(row.id)) }}><Printer size={16} /></Button> },
   ] : [
     { key: 'brand_name', label: 'Medicine', render: (row: Row) => <><strong>{asText(row.brand_name)}</strong><p className="text-xs text-muted">{asText(row.generic_name)}</p></> },
     { key: 'total_stock', label: 'Stock', render: (row: Row) => <Badge value={row.total_stock} tone={Number(row.total_stock) <= Number(row.reorder_level) ? 'red' : 'green'} /> },
@@ -40,10 +49,11 @@ export function Inventory({ profile }: { profile: Profile }) {
   return <div className="stack">
     <PageTitle title="Inventory" description="Find medicines, check stock and manage batch movement.">
       {writable && <Button variant="primary" onClick={() => setEditor('new')}><PackagePlus size={18} /> Add medicine</Button>}
+      {buying && <Button onClick={() => setImporting(true)}><Upload size={17} /> Import medicines</Button>}
     </PageTitle>
     <Tabs value={view} tabs={viewOptions} onChange={next => { setOffset(0); setParams({ view: next, ...(id ? { id } : {}) }) }} />
     {message && <div className="notice" role="status">{message}</div>}
-    <div className="split-view inventory-split">
+    {reorderBranch ? <ReorderSuggestions root={`/${profile.tenant.pharmcode}`} branchId={reorderBranch} /> : <div className="split-view inventory-split">
       <section className="panel stack"><div className="toolbar">
         {view !== 'expiry' && <SearchBox value={query} onChange={value => { setQuery(value); setOffset(0) }} placeholder="Search medicine or barcode" />}
         {view === 'batches' && <select aria-label="Filter batches by medicine" className="input toolbar-input" value={batchItem} onChange={event => { setBatchItem(event.target.value); setOffset(0) }}>
@@ -60,11 +70,15 @@ export function Inventory({ profile }: { profile: Profile }) {
           <div className="section-heading"><div className="grow"><h2>{asText(detail.data.brand_name)}</h2><p>{asText(detail.data.generic_name)}</p></div>{writable && <Button aria-label="Edit medicine" onClick={() => setEditor('edit')}><Pencil size={16} /></Button>}</div>
           <dl className="details-grid">{['item_code', 'barcode', 'rack_location', 'reorder_level', 'gst_rate'].map(key => <div key={key}><dt>{label(key)}</dt><dd>{asText(detail.data?.[key]) || '—'}</dd></div>)}</dl>
           <div className="section-heading"><h3 className="grow">Branch batches</h3>{writable && <Button onClick={() => setAdjust(true)} disabled={!batches.data?.items.length}><Plus size={15} /> Adjustment</Button>}</div>
-          <ErrorLine error={batches.error} /><Table rows={batches.data?.items} columns={[{ key: 'batch_no' }, dateColumn('expiry_date', 'Expiry'), { key: 'qty_on_hand', label: 'Qty' }]} />
+          <Button onClick={() => print(id)} disabled={!batches.data?.items.length}><Printer size={16} /> Print barcode labels</Button>
+          <ErrorLine error={batches.error} /><Table rows={batches.data?.items} columns={[{ key: 'batch_no' }, dateColumn('expiry_date', 'Expiry'), { key: 'qty_on_hand', label: 'Qty' },
+            { key: 'print', label: 'Labels', render: row => <Button variant="quiet" aria-label={`Print labels for ${asText(row.batch_no)}`} onClick={() => print(id, row.id)}><Printer size={16} /></Button> }]} />
           <h3>Stock history</h3><ErrorLine error={history.error} /><Table rows={history.data?.items} columns={[dateColumn('created_at', 'Date'), { key: 'movement_type', label: 'Movement', render: row => label(asText(row.movement_type)) }, { key: 'qty_change', label: 'Change' }, { key: 'qty_after', label: 'Balance' }]} />
         </>}
       </aside>
-    </div>
+    </div>}
+    {importing && <MedicineImport branchName={branchName} onClose={() => setImporting(false)} onDone={setMessage} />}
+    {labels && <Suspense fallback={<Loading />}><BarcodeLabels path={labels} onClose={() => setLabels(undefined)} /></Suspense>}
     {editor && <MasterDrawer entity="item" row={editor === 'edit' ? detail.data : undefined} onClose={() => setEditor(undefined)} onSaved={row => setParams({ view: 'all', id: row.id })} />}
     {adjust && batches.data && <Adjustment batches={batches.data.items} onClose={() => setAdjust(false)} onSaved={row => { setMessage(`Adjustment recorded.${Array.isArray(row.warnings) && row.warnings.length ? ' ' + row.warnings.map(item => label(String(item))).join(', ') : ''}`); setAdjust(false) }} />}
   </div>

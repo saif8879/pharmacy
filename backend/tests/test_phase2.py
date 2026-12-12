@@ -26,7 +26,7 @@ BASE = "/api/v1"
 
 
 @asynccontextmanager
-async def api(typesense=None):
+async def api(typesense=None, *, source=None):
     settings = Settings()
     engine = create_async_engine(settings.database_url)
     redis = Redis.from_url(settings.redis_url)
@@ -41,7 +41,8 @@ async def api(typesense=None):
     slugs = [f"phase2-{uuid4().hex}" for _ in range(2)]
     try:
         await redis.ping()
-        async with AsyncClient(transport=ASGITransport(app=app, client=("127.0.0.1", 1)),
+        source = source or f"fd00::{uuid4().hex[:4]}:{uuid4().hex[:4]}"
+        async with AsyncClient(transport=ASGITransport(app=app, client=(source, 1)),
                                base_url="http://test") as client:
             yield client, slugs, redis, sessions, settings
     finally:
@@ -187,7 +188,7 @@ def test_cross_tenant_isolation_and_branch_switching():
 
 def test_rbac_onboarding_and_user_audit():
     async def verify():
-        async with api() as (client, slugs, *_):
+        async with api(source="127.0.0.1") as (client, slugs, *_):
             owner, profile = await signup(client, slugs[0])
             default = profile["active_branch_id"]
             secondary = checked(await client.post(f"{BASE}/branches", headers=auth(owner), json={

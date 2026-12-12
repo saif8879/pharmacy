@@ -32,6 +32,9 @@ services:
   backend:
     build: ./backend
     environment:
+      APP_ENV: ${APP_ENV:-development}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-["http://localhost:5173","http://127.0.0.1:5173"]}
+      SENTRY_DSN: ${SENTRY_DSN:-}
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}

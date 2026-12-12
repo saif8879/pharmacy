@@ -2,15 +2,16 @@ import { StrictMode, useEffect, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClientProvider } from '@tanstack/react-query'
 import {
-  ArrowDownUp, ArrowRight, Bell, Boxes, Building2, ChartNoAxesCombined, ChevronDown, House, LogOut, Menu,
+  ArrowDownUp, ArrowRight, Boxes, Building2, ChartNoAxesCombined, ChevronDown, House, LogOut, Menu,
   PackagePlus, Plus, ReceiptText, Search, Settings2, ShoppingBag, UsersRound,
 } from 'lucide-react'
 import { BrowserRouter, Link, Navigate, NavLink, Route, Routes, useLocation, useNavigate, useParams } from 'react-router-dom'
-import { can, label, logout, pathWith, queryClient, roles, switchBranch, useApi, useAuth, type Page, type Profile, type Role, type Row } from './api'
+import { can, label, logout, pathWith, queryClient, roles, switchBranch, useApi, useAuth, type Profile, type Role, type Row } from './api'
 import { Brand, Entry } from './auth-screen'
-import { AlertLists, Dashboard } from './dashboard'
+import { Dashboard } from './dashboard'
 import { Directory } from './directories'
 import { Inventory } from './inventory'
+import { NotificationBell } from './notifications'
 import { Purchases } from './purchases'
 import { Reports } from './reports'
 import { Sales } from './sales'
@@ -58,7 +59,7 @@ function Workspace() {
   return <Shell profile={profile}><Routes location={location} key={key}>
     <Route index element={<Dashboard profile={profile} />} />
     <Route path="sales" element={<Allowed role={role} roles={roles.sales}><Sales profile={profile} /></Allowed>} />
-    <Route path="purchases" element={<Allowed role={role} roles={roles.purchases}><Purchases /></Allowed>} />
+    <Route path="purchases" element={<Allowed role={role} roles={roles.purchases}><Purchases branchId={profile.active_branch_id} /></Allowed>} />
     <Route path="inventory" element={<Inventory profile={profile} />} />
     <Route path="customers" element={<Allowed role={role} roles={[...roles.sales, 'accountant']}><Directory key="customer" kind="customer" profile={profile} /></Allowed>} />
     <Route path="suppliers" element={<Allowed role={role} roles={[...roles.purchases, 'accountant']}><Directory key="supplier" kind="supplier" profile={profile} /></Allowed>} />
@@ -70,13 +71,10 @@ function Workspace() {
 }
 
 function Shell({ profile, children }: { profile: Profile; children: ReactNode }) {
-  const [overlay, setOverlay] = useState<'search' | 'alerts' | 'menu'>()
+  const [overlay, setOverlay] = useState<'search' | 'menu'>()
   const navigate = useNavigate()
   const root = `/${profile.tenant.pharmcode}`
   const role = profile.user.role
-  const low = useApi<Page<Row>>('/inventory/low-stock?limit=5', 30_000)
-  const expiry = useApi<Page<Row>>('/inventory/near-expiry?limit=5', 30_000)
-  const alertCount = (low.data?.total ?? 0) + (expiry.data?.total ?? 0)
   useEffect(() => {
     function handle(event: globalThis.KeyboardEvent) {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
@@ -110,7 +108,7 @@ function Shell({ profile, children }: { profile: Profile; children: ReactNode })
         <div className="top-actions">
           {can(role, roles.sales) && <Link className="button button-primary top-quick" to={`${root}/sales`}><Plus size={17} /> New sale</Link>}
           {can(role, roles.purchases) && <Link className="button button-secondary top-quick purchase-action" to={`${root}/purchases`}><PackagePlus size={17} /> New purchase</Link>}
-          <Button className="bell" variant="quiet" aria-label={`Alerts${alertCount ? `, ${alertCount} items` : ''}`} onClick={() => setOverlay('alerts')}><Bell size={21} />{alertCount > 0 && <span />}</Button>
+          <NotificationBell key={profile.active_branch_id} root={root} activeBranch={profile.active_branch_id} />
           <details className="user-menu"><summary aria-label="User profile menu"><span className="avatar">{profile.user.full_name.trim().slice(0, 1).toUpperCase()}</span><span className="user-meta"><strong>{profile.user.full_name}</strong><small>{label(role)}</small></span><ChevronDown size={14} className="user-meta" /></summary>
             <div className="user-popover"><div className="menu-account"><strong>{profile.user.full_name}</strong><small>{profile.user.email}</small></div>
               {role === 'owner_admin' && <Button variant="quiet" onClick={() => void exit()}><ArrowDownUp size={16} /> Switch pharmacy</Button>}
@@ -122,10 +120,6 @@ function Shell({ profile, children }: { profile: Profile; children: ReactNode })
     </div>
     {overlay === 'menu' && <Modal drawer title="Navigation" onClose={() => setOverlay(undefined)}><Navigation profile={profile} onNavigate={() => setOverlay(undefined)} /></Modal>}
     {overlay === 'search' && <CommandPalette profile={profile} close={() => setOverlay(undefined)} />}
-    {overlay === 'alerts' && <Modal title="Inventory alerts" drawer className="alerts-dialog" onClose={() => setOverlay(undefined)}>
-      <ErrorLine error={low.error ?? expiry.error} />{low.isPending || expiry.isPending ? <Loading /> :
-        <AlertLists root={root} low={low.data?.items ?? []} expiry={expiry.data?.items ?? []} onNavigate={() => setOverlay(undefined)} />}
-    </Modal>}
   </div>
 }
 
