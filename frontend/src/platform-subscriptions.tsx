@@ -18,7 +18,7 @@ export type Subscription = {
 }
 
 const featureOptions = [
-  ['whatsapp_enabled', 'WhatsApp', 'Requires an enabled connection to share invoices and receive messages.'],
+  ['whatsapp_enabled', 'WhatsApp', 'Grants access to the central inbox and approved administrative notices.'],
   ['bulk_import_enabled', 'Bulk import', 'Upload medicines from a CSV or spreadsheet.'],
   ['tally_export_enabled', 'Tally export', 'Download accounting data for Tally.'],
   ['custom_fields_enabled', 'Custom fields', 'Add extra fields to pharmacy records and forms.'],

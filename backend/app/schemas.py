@@ -143,7 +143,7 @@ class UserProfile(Output):
     full_name: str
     email: str
     phone: str | None
-    role: Role
+    role: Role | Literal["family_member"]
     branch_id: UUID | None
     is_active: bool
     last_login_at: datetime | None

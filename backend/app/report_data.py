@@ -103,10 +103,10 @@ def item_amounts():
 def item_sales(scope, days):
     items = scope.repo.select(Item).with_only_columns(Item.id, Item.brand_name).subquery()
     qty, gross, tax, net = item_amounts()
-    return sold_lines(scope).join(items, items.c.id == SaleItem.item_id).with_only_columns(
-        items.c.id.label("item_id"), items.c.brand_name, func.sum(qty).label("qty_sold"),
+    return sold_lines(scope).outerjoin(items, items.c.id == SaleItem.item_id).with_only_columns(
+        items.c.id.label("item_id"), func.coalesce(items.c.brand_name, SaleItem.service_name).label("brand_name"), func.sum(qty).label("qty_sold"),
         func.sum(gross).label("gross_sales"), func.sum(tax).label("tax"), func.sum(net).label("net_revenue"),
-    ).group_by(items.c.id, items.c.brand_name).order_by(func.sum(qty).desc(), func.sum(net).desc(), items.c.id)
+    ).group_by(items.c.id, items.c.brand_name, SaleItem.service_name).order_by(func.sum(qty).desc(), func.sum(net).desc(), items.c.id)
 
 
 def purchases(scope, days):
@@ -198,16 +198,16 @@ def margin_summary(scope, days):
     items = scope.repo.select(Item).with_only_columns(Item.id, Item.brand_name).subquery()
     batches = scope.by_branch(ItemBatch).with_only_columns(ItemBatch.id, ItemBatch.purchase_rate).subquery()
     qty, _, _, net = item_amounts()
-    cost = func.sum(qty * batches.c.purchase_rate)
+    cost = func.sum(qty * func.coalesce(SaleItem.unit_cost, batches.c.purchase_rate))
     revenue = func.sum(net)
     profit = revenue - cost
-    return sold_lines(scope).join(items, items.c.id == SaleItem.item_id).join(
+    return sold_lines(scope).outerjoin(items, items.c.id == SaleItem.item_id).outerjoin(
         batches, batches.c.id == SaleItem.batch_id,
     ).with_only_columns(
-        items.c.id.label("item_id"), items.c.brand_name, func.sum(qty).label("qty_sold"),
+        items.c.id.label("item_id"), func.coalesce(items.c.brand_name, SaleItem.service_name).label("brand_name"), func.sum(qty).label("qty_sold"),
         revenue.label("net_revenue"), cost.label("cost"), profit.label("gross_profit"),
         func.round(100 * profit / func.nullif(revenue, 0), 2).label("margin_pct"),
-    ).group_by(items.c.id, items.c.brand_name).order_by(profit.desc(), items.c.id)
+    ).group_by(items.c.id, items.c.brand_name, SaleItem.service_name).order_by(profit.desc(), items.c.id)
 
 
 REPORTS = {

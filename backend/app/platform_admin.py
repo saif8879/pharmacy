@@ -13,7 +13,8 @@ from app.audit import record_platform_audit
 from app.auth import provision_pharmacy
 from app.dependencies import Bearer, Session
 from app.features import TenantFeatures, tenant_features
-from app.models import Branch, PlatformAdmin, Sale, SubscriptionPlan, Tenant, TenantWhatsAppConfig, User
+from app.models import Branch, PlatformAdmin, Sale, SubscriptionPlan, Tenant, User
+from app.wa_models import Account
 from app.platform_security import SuperAdmin, issue_platform_session, read_platform_session
 from app.repository import TenantRepository
 from app.schemas import BranchProfile, Input, Refresh, Signup, TenantProfile, UserProfile
@@ -130,9 +131,9 @@ def registry_query():
     users = select(User.tenant_id, func.count().label("count")).group_by(User.tenant_id).subquery()
     return select(
         Tenant, func.coalesce(branches.c.count, 0), func.coalesce(users.c.count, 0),
-        func.coalesce(TenantWhatsAppConfig.is_enabled, False),
+        func.coalesce(Account.is_enabled, False),
     ).outerjoin(branches, branches.c.tenant_id == Tenant.id).outerjoin(users, users.c.tenant_id == Tenant.id).outerjoin(
-        TenantWhatsAppConfig, TenantWhatsAppConfig.tenant_id == Tenant.id,
+        Account, Account.id == 1,
     )
 
 
@@ -150,8 +151,8 @@ async def dashboard(request: Request, session: Session, actor: SuperAdmin):
         func.count(), func.count().filter(Tenant.is_active.is_(True)),
     ).select_from(Tenant))).one()
     whatsapp = await session.scalar(select(func.count()).select_from(Tenant).join(
-        TenantWhatsAppConfig, TenantWhatsAppConfig.tenant_id == Tenant.id,
-    ).where(Tenant.is_active.is_(True), TenantWhatsAppConfig.is_enabled.is_(True),
+        Account, Account.id == 1,
+    ).where(Tenant.is_active.is_(True), Account.is_enabled.is_(True),
             Tenant.feature_flags["whatsapp_enabled"].as_boolean().is_(True)))
     branches = await session.scalar(select(func.count()).select_from(Branch))
     users = await session.scalar(select(func.count()).select_from(User))

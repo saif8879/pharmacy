@@ -1,0 +1,28 @@
+import { expect, test } from '@playwright/test'
+import { button, login, navigation } from './fixtures'
+
+test('owner can review credit rules, find a patient by local phone and open consent without writing', async ({ page }) => {
+  await login(page)
+  const nav = navigation(page)
+  await nav.getByRole('link', { name: 'Settings' }).click()
+  await button(page, 'Credit & alerts').click()
+  await expect(page.getByLabel('Maximum outstanding')).toBeVisible()
+  await expect(page.getByLabel('Stop new credit')).toBeVisible()
+  await expect(page.getByText(/Clinical alerts stay inside/)).toBeVisible()
+  await nav.getByRole('link', { name: 'Sales' }).click()
+  await page.getByPlaceholder('Find by name or phone').fill('9001000101')
+  const summary = page.getByRole('region', { name: 'Customer account' })
+  await expect(summary).toContainText('+919001000101')
+  await expect(button(page, 'Credit / Udhaar')).toBeVisible()
+  await page.getByPlaceholder('Find by name or phone').fill('unknown customer')
+  await expect(summary).toHaveCount(0)
+  await expect(page.getByText('Select a customer or clear the search for a walk-in sale.')).toBeVisible()
+  await nav.getByRole('link', { name: 'Customers' }).click()
+  await page.getByPlaceholder('Search name or phone').fill('9001000101')
+  await page.getByRole('row').filter({ hasText: '+919001000101' }).first().click()
+  await expect(page.getByRole('heading', { name: 'Purchases & payments' })).toBeVisible()
+  await button(page, 'Medical history').click()
+  await expect(page.getByLabel('Existing medical conditions')).toBeVisible()
+  await expect(page.getByRole('dialog')).toContainText('Medical conditions are restricted')
+  await button(page, 'Cancel').click()
+})

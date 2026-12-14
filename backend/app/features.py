@@ -1,7 +1,8 @@
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from app.models import Tenant, TenantWhatsAppConfig
+from app.models import Tenant
+from app.wa_models import Account
 
 
 class FeatureSwitches(BaseModel):
@@ -31,11 +32,8 @@ def disabled_pharmacy():
 
 
 async def whatsapp_available(repo, tenant):
-    return tenant.is_active and tenant_features(tenant)["whatsapp_enabled"] and (
-        await repo.session.scalar(repo.select(TenantWhatsAppConfig).where(
-            TenantWhatsAppConfig.is_enabled.is_(True),
-        ).with_only_columns(TenantWhatsAppConfig.tenant_id)) is not None
-    )
+    from app.wa_core import connected, eligible
+    return bool(eligible(tenant) and connected(await repo.session.get(Account, 1)))
 
 
 async def require_whatsapp_feature(repo):

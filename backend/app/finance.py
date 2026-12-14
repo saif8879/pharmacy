@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import func
 
 from app.audit import record_audit_log
+from app.wa_core import sale_event
 from app.dependencies import Repository, TenantContext, require_roles
 from app.masters import PageLimit, PageOffset, master_data, master_or_404
 from app.models import Customer, LedgerEntry, Purchase, Sale, Supplier
@@ -41,7 +42,8 @@ async def settle(payload: Settlement, request: Request, actor: FinanceUser, repo
     query = repo.select(model).where(
         model.branch_id == branch_id, party_id == payload.party_id, model.due_amount > ZERO,
         model.status.in_(("completed",) if supplier else ("completed", "partially_returned")),
-    ).order_by(model.created_at, model.id).with_for_update()
+    ).order_by(model.created_at if supplier else func.coalesce(Sale.completed_at, Sale.created_at),
+               model.id).with_for_update()
     documents = list(await repo.session.scalars(query))
     balance_query = ledger_query(repo, branch_id, payload.party_type, payload.party_id).with_only_columns(
         func.coalesce(func.sum(balance_change(payload.party_type)), 0),
@@ -70,6 +72,8 @@ async def settle(payload: Settlement, request: Request, actor: FinanceUser, repo
         if not remaining:
             break
     await repo.session.flush()
+    if not supplier:
+        await sale_event(repo, documents[0], request.app.state.config, "payment", payments[0].id)
     await record_audit_log(
         repo, request, user_id=actor.user_id, action="payment.settle", entity_type="payment",
         entity_id=payments[0].id, old_values={"outstanding": outstanding}, new_values={

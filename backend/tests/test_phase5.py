@@ -152,13 +152,13 @@ def test_whatsapp_tenant_isolation_audit_and_held_draft():
                 whatsapp = f"{BASE}/integrations/whatsapp"
                 phone = "+919999012345"
                 created = checked(await client.post(f"{whatsapp}/patient", headers=a, json={
-                    "name": "Tenant A Patient", "phone": phone, "family_members": [{"name": "A Child", "relation": "child"}],
+                    "name": "Tenant A Patient", "phone": phone, "whatsapp_opt_in": True, "family_members": [{"name": "A Child", "relation": "child"}],
                 }), 201)
                 assert created["patient"]["whatsapp_opt_in"] is True
                 member_id = created["family_members"][0]["id"]
                 checked(await client.get(f"{whatsapp}/patient-lookup", headers=b, params={"phone": phone}), 404)
                 checked(await client.post(f"{whatsapp}/patient", headers=b, json={
-                    "name": "Tenant B Patient", "phone": phone, "family_members": [{"name": "B Child"}],
+                    "name": "Tenant B Patient", "phone": phone, "whatsapp_opt_in": True, "family_members": [{"name": "B Child"}],
                 }), 201)
                 changed = checked(await client.post(f"{whatsapp}/patient", headers=a, json={
                     "name": "Tenant A Updated", "phone": phone,
@@ -176,12 +176,12 @@ def test_whatsapp_tenant_isolation_audit_and_held_draft():
                 other = await create_master(client, b, "items", {"brand_name": item["brand_name"]})
                 purchase = await create_master(client, a, "purchases", purchase_data(item, supplier, "WA-001"))
                 batch_id = purchase["lines"][0]["batch_id"]
-                availability = checked(await client.get(f"{whatsapp}/medicine-availability", headers=a, params={
+                availability = checked(await client.get(f"{BASE}/counter/medicine-availability", headers=a, params={
                     "q": item["brand_name"],
                 }), 200)
                 assert [row["id"] for row in availability["items"]] == [item["id"]]
                 assert availability["items"][0]["total_stock"] == 6
-                foreign = checked(await client.get(f"{whatsapp}/medicine-availability", headers=b, params={
+                foreign = checked(await client.get(f"{BASE}/counter/medicine-availability", headers=b, params={
                     "q": item["brand_name"],
                 }), 200)
                 assert [row["id"] for row in foreign["items"]] == [other["id"]]
@@ -190,8 +190,8 @@ def test_whatsapp_tenant_isolation_audit_and_held_draft():
                     "customer_id": created["patient"]["id"], "family_member_id": member_id,
                     "lines": [{"batch_id": batch_id, "qty": 2}],
                 }
-                checked(await client.post(f"{whatsapp}/sale-draft", headers=b, json=draft_payload), 404)
-                draft = checked(await client.post(f"{whatsapp}/sale-draft", headers=a, json=draft_payload), 201)
+                checked(await client.post(f"{BASE}/counter/sale-draft", headers=b, json=draft_payload), 404)
+                draft = checked(await client.post(f"{BASE}/counter/sale-draft", headers=a, json=draft_payload), 201)
                 assert draft["status"] == "held"
                 assert await stock(sessions, tenant_id, batch_id) == 6
                 checked(await client.post(f"{BASE}/sales/{draft['id']}/resume", headers=a, json={
@@ -200,12 +200,13 @@ def test_whatsapp_tenant_isolation_audit_and_held_draft():
                 lookup = checked(await client.get(f"{whatsapp}/patient-lookup", headers=a, params={"phone": phone}), 200)
                 assert [order["id"] for order in lookup["recent_orders"]] == [draft["id"]]
                 audit = checked(await client.get(f"{BASE}/audit-logs", headers=a), 200)["items"]
+                assert any(e["action"] == "sale.held" and e["actor_type"] == "user" for e in audit)
                 activities = {
                     entry["action"] for entry in audit if entry["actor_type"] == "whatsapp_agent"
                 }
                 assert activities >= {
                     "whatsapp.patient_create", "whatsapp.patient_update", "whatsapp.patient_lookup",
-                    "whatsapp.medicine_availability", "sale.held",
+                    "whatsapp.medicine_availability",
                 }
 
     asyncio.run(verify())

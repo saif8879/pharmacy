@@ -65,12 +65,9 @@ The liveness endpoint checks the application process. Readiness separately check
 
 ## WhatsApp Cloud API
 
-- [ ] Set `WHATSAPP_APP_SECRET` to the Meta app secret and generate a Fernet key for `ENCRYPTION_KEY` with `python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'`. Keep the key in the recovery secret store alongside the backup configuration. The API and worker need the same key. Treat a key change as a credential rotation and re-enter each tenant's access token.
-- [ ] In **Super Admin → Pharmacies → Manage → WhatsApp configuration**, store the Meta Phone Number ID, WhatsApp Business Account ID, access token, and a high-entropy verify token. Enable both the connection and the tenant's WhatsApp feature flag. Use the copied callback URL in the Meta dashboard with the same verify token and subscribe the app to the WABA's `messages` field. A shared Meta app verifies the callback once. Signed events must match each tenant's WABA and phone IDs. [Meta WhatsApp Business Platform](https://developers.facebook.com/docs/whatsapp/)
-- [ ] Use **Send test message** with an authorized E.164 test recipient and an approved template. The test reports acceptance by Graph. Use approved utility templates for proactive sends. Configure an invoice template with a document header and no body variables. A regular PDF message requires an open customer service window. Refill and payment templates currently take no variables. [Meta message template reference](https://developers.facebook.com/docs/graph-api/reference/whats-app-business-hsm/)
-- [ ] Use E.164 numbers with a leading `+` for outbound contacts. The worker checks patient opt-in at delivery. If a linked family number has separately opted in through its own patient record it can receive its invoice. Otherwise the invoice goes to the opted-in primary contact. Review your Meta messaging permissions and applicable requirements before enabling patient messaging.
-- [ ] The webhook uses the pharmacy's default active branch. Try `Availability <medicine>`, `Order <medicine> x 2`, `Refill`, and `Family <name> | <relationship>`. Order requests appear as held bills for counter review. `STOP` and `START` toggle messaging consent.
-- [ ] The `whatsapp-worker` service consumes the Redis queue. Enable auto-send to queue invoice PDFs on sale completion. In Super Admin, use **Queue eligible reminders** or schedule a call to `POST /api/v1/super-admin/tenants/{tenant_id}/whatsapp/reminders` with a Super Admin session. Refill eligibility uses the most recent eligible purchase and the configured number of days. Payment reminders can queue once per customer per calendar week. Check worker logs for delivery failures. A failed invoice can be shared from the Sales History screen.
+Follow the [central sender deployment guide](CENTRAL_WHATSAPP.md) before
+switching the API and worker. Stop legacy senders before migration. Configure
+one WABA in Super Admin and grant inbox access to each participating pharmacy.
 
 ## Backups and restore
 

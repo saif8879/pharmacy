@@ -86,7 +86,8 @@ CREATE TYPE user_role AS ENUM (
     'pharmacist',
     'purchase_manager',
     'cashier',
-    'accountant'
+    'accountant',
+    'family_member'
 );
 
 CREATE TABLE users (
@@ -173,6 +174,24 @@ CREATE TABLE customers (
 );
 CREATE INDEX idx_customers_tenant_name ON customers (tenant_id, name);
 CREATE INDEX idx_customers_custom_fields ON customers USING GIN (custom_fields jsonb_path_ops);
+
+CREATE TABLE customer_care (
+    id UUID PRIMARY KEY REFERENCES customers(id) ON DELETE CASCADE,
+    tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    conditions VARCHAR(500) NOT NULL DEFAULT '',
+    medical_consent BOOLEAN NOT NULL DEFAULT FALSE,
+    credit_consent BOOLEAN NOT NULL DEFAULT FALSE,
+    version INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE credit_policies (
+    tenant_id UUID PRIMARY KEY REFERENCES tenants(id) ON DELETE CASCADE,
+    credit_limit NUMERIC(12,2) CHECK (credit_limit >= 0),
+    max_days INTEGER CHECK (max_days BETWEEN 1 AND 36500),
+    recipients JSONB NOT NULL DEFAULT '{}'::jsonb,
+    medical_template VARCHAR(100),
+    credit_template VARCHAR(100)
+);
 
 CREATE TABLE customer_family_members (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -338,6 +357,7 @@ CREATE TABLE sales (
     doctor_id           UUID REFERENCES doctors(id),
     status              sale_status NOT NULL DEFAULT 'completed',
     source              VARCHAR(20) NOT NULL DEFAULT 'pos',
+    completed_at        TIMESTAMPTZ,
     subtotal            NUMERIC(12,2) NOT NULL DEFAULT 0,
     discount_total      NUMERIC(12,2) NOT NULL DEFAULT 0,
     tax_total           NUMERIC(12,2) NOT NULL DEFAULT 0,
@@ -353,12 +373,17 @@ CREATE INDEX idx_sales_tenant_date ON sales (tenant_id, branch_id, created_at DE
 CREATE INDEX idx_sales_held ON sales (tenant_id, branch_id) WHERE status = 'held';
 CREATE INDEX idx_sales_custom_fields ON sales USING GIN (custom_fields jsonb_path_ops);
 
+CREATE INDEX idx_sales_customer ON sales (tenant_id, customer_id, completed_at);
+
 CREATE TABLE sale_items (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id       UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     sale_id         UUID NOT NULL REFERENCES sales(id) ON DELETE CASCADE,
-    item_id         UUID NOT NULL REFERENCES items(id),
-    batch_id        UUID NOT NULL REFERENCES item_batches(id),
+    item_id         UUID REFERENCES items(id),
+    batch_id        UUID REFERENCES item_batches(id),
+    service_name    VARCHAR(255),
+    unit_cost       NUMERIC(12,2) CHECK (unit_cost >= 0),
+    CONSTRAINT ck_sale_line_kind CHECK ((service_name IS NULL AND item_id IS NOT NULL AND batch_id IS NOT NULL) OR (service_name IS NOT NULL AND item_id IS NULL AND batch_id IS NULL AND unit_cost IS NOT NULL)),
     qty             INTEGER NOT NULL CHECK (qty > 0),
     returned_qty    INTEGER NOT NULL DEFAULT 0,
     unit_price      NUMERIC(12,2) NOT NULL,
@@ -440,3 +465,278 @@ CREATE TABLE notifications (
     CONSTRAINT uq_notifications_target UNIQUE (tenant_id, branch_id, kind, target_id)
 );
 CREATE INDEX idx_notifications_active ON notifications (tenant_id, branch_id, updated_at) WHERE is_active;
+
+-- Central messaging
+ALTER TABLE customers ADD CONSTRAINT uq_customer_network_ref UNIQUE (tenant_id, id);
+
+CREATE INDEX ix_customer_phone_digits ON customers (tenant_id, regexp_replace(phone, '[^0-9]', '', 'g'));
+
+CREATE TABLE message_delivery_events (
+	id UUID DEFAULT gen_random_uuid() NOT NULL,
+	key VARCHAR(64) NOT NULL,
+	wamid VARCHAR(255) NOT NULL,
+	event VARCHAR(32) NOT NULL,
+	payload TEXT,
+	status VARCHAR(20) DEFAULT 'queued' NOT NULL,
+	attempts INTEGER DEFAULT '0' NOT NULL,
+	due_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+	created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+	PRIMARY KEY (id),
+	UNIQUE (key)
+);
+
+CREATE INDEX ix_message_delivery_events_wamid ON message_delivery_events (wamid);
+
+CREATE INDEX ix_wa_events_due ON message_delivery_events (due_at) WHERE status = 'queued';
+
+CREATE TABLE wa_endpoints (
+	id VARCHAR(64) NOT NULL,
+	encrypted_phone TEXT NOT NULL,
+	stopped BOOLEAN DEFAULT false NOT NULL,
+	active_link UUID,
+	active_until TIMESTAMP WITH TIME ZONE,
+	proposed_link UUID,
+	proposed_until TIMESTAMP WITH TIME ZONE,
+	last_in TIMESTAMP WITH TIME ZONE,
+	last_prompt TIMESTAMP WITH TIME ZONE,
+	PRIMARY KEY (id)
+);
+
+CREATE TABLE whatsapp_accounts (
+	id INTEGER NOT NULL,
+	phone_number_id VARCHAR(32) NOT NULL,
+	waba_id VARCHAR(32) NOT NULL,
+	display_phone VARCHAR(20) NOT NULL,
+	encrypted_access_token TEXT NOT NULL,
+	verify_token VARCHAR(64) NOT NULL,
+	is_enabled BOOLEAN DEFAULT false NOT NULL,
+	zone VARCHAR(64) NOT NULL,
+	policy JSONB NOT NULL,
+	verified_at TIMESTAMP WITH TIME ZONE,
+	last_event TIMESTAMP WITH TIME ZONE,
+	synced_at TIMESTAMP WITH TIME ZONE,
+	PRIMARY KEY (id),
+	CONSTRAINT one_platform_sender CHECK (id = 1)
+);
+
+CREATE TABLE whatsapp_rate_cards (
+	id UUID DEFAULT gen_random_uuid() NOT NULL,
+	market VARCHAR(8) NOT NULL,
+	currency VARCHAR(3) NOT NULL,
+	category VARCHAR(36) NOT NULL,
+	effective DATE NOT NULL,
+	tier INTEGER NOT NULL,
+	price NUMERIC(16, 6) NOT NULL,
+	tax NUMERIC(6, 3) NOT NULL,
+	source TEXT NOT NULL,
+	updated_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+	PRIMARY KEY (id),
+	UNIQUE (market, currency, category, effective, tier)
+);
+
+CREATE TABLE whatsapp_templates (
+	id UUID DEFAULT gen_random_uuid() NOT NULL,
+	waba VARCHAR(32) NOT NULL,
+	name VARCHAR(128) NOT NULL,
+	language VARCHAR(20) NOT NULL,
+	category VARCHAR(36) NOT NULL,
+	purpose VARCHAR(32),
+	status VARCHAR(32) NOT NULL,
+	body TEXT NOT NULL,
+	usable BOOLEAN DEFAULT false NOT NULL,
+	reviewed BOOLEAN DEFAULT false NOT NULL,
+	PRIMARY KEY (id),
+	UNIQUE (waba, name, language)
+);
+
+CREATE TABLE customer_identities (
+	id UUID DEFAULT gen_random_uuid() NOT NULL,
+	endpoint VARCHAR(64),
+	preferred UUID,
+	proof VARCHAR(64),
+	created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+	PRIMARY KEY (id),
+	FOREIGN KEY(endpoint) REFERENCES wa_endpoints (id),
+	FOREIGN KEY(preferred) REFERENCES tenants (id) ON DELETE SET NULL,
+	UNIQUE (proof)
+);
+
+CREATE INDEX ix_customer_identities_endpoint ON customer_identities (endpoint);
+
+CREATE TABLE customer_pharmacy_links (
+	id UUID DEFAULT gen_random_uuid() NOT NULL,
+	tenant_id UUID NOT NULL,
+	customer_id UUID NOT NULL,
+	person_id UUID NOT NULL,
+	verified_at TIMESTAMP WITH TIME ZONE,
+	challenge VARCHAR(64),
+	expires TIMESTAMP WITH TIME ZONE,
+	paused BOOLEAN DEFAULT false NOT NULL,
+	consent BOOLEAN DEFAULT false NOT NULL,
+	preferences JSONB DEFAULT '{}'::jsonb NOT NULL,
+	last_purchase TIMESTAMP WITH TIME ZONE,
+	created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+	PRIMARY KEY (id),
+	UNIQUE (tenant_id, customer_id),
+	UNIQUE (tenant_id, person_id),
+	UNIQUE (tenant_id, id),
+	FOREIGN KEY(tenant_id, customer_id) REFERENCES customers (tenant_id, id) ON DELETE CASCADE,
+	FOREIGN KEY(tenant_id) REFERENCES tenants (id) ON DELETE CASCADE,
+	FOREIGN KEY(person_id) REFERENCES customer_identities (id),
+	UNIQUE (challenge)
+);
+
+CREATE INDEX ix_wa_person_links ON customer_pharmacy_links (person_id, verified_at);
+
+CREATE TABLE customer_consents (
+	id UUID DEFAULT gen_random_uuid() NOT NULL,
+	tenant_id UUID NOT NULL,
+	link_id UUID NOT NULL,
+	actor UUID,
+	action VARCHAR(48) NOT NULL,
+	choices JSONB NOT NULL,
+	created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+	PRIMARY KEY (id),
+	FOREIGN KEY(tenant_id) REFERENCES tenants (id) ON DELETE CASCADE,
+	FOREIGN KEY(link_id) REFERENCES customer_pharmacy_links (id) ON DELETE CASCADE
+);
+
+CREATE INDEX ix_customer_consents_link_id ON customer_consents (link_id);
+
+CREATE TABLE wa_privacy_requests (
+	id UUID DEFAULT gen_random_uuid() NOT NULL,
+	tenant_id UUID NOT NULL,
+	link_id UUID NOT NULL,
+	kind VARCHAR(32) NOT NULL,
+	status VARCHAR(20) DEFAULT 'pending' NOT NULL,
+	created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+	resolved_at TIMESTAMP WITH TIME ZONE,
+	PRIMARY KEY (id),
+	FOREIGN KEY(tenant_id) REFERENCES tenants (id) ON DELETE CASCADE,
+	FOREIGN KEY(link_id) REFERENCES customer_pharmacy_links (id) ON DELETE CASCADE
+);
+
+CREATE TABLE whatsapp_conversations (
+	id UUID DEFAULT gen_random_uuid() NOT NULL,
+	tenant_id UUID NOT NULL,
+	link_id UUID NOT NULL,
+	status VARCHAR(16) DEFAULT 'open' NOT NULL,
+	assigned_to UUID,
+	last_in TIMESTAMP WITH TIME ZONE,
+	updated_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+	PRIMARY KEY (id),
+	FOREIGN KEY(tenant_id, link_id) REFERENCES customer_pharmacy_links (tenant_id, id) ON DELETE CASCADE,
+	UNIQUE (tenant_id, id),
+	UNIQUE (tenant_id, link_id),
+	FOREIGN KEY(tenant_id) REFERENCES tenants (id) ON DELETE CASCADE,
+	FOREIGN KEY(assigned_to) REFERENCES users (id) ON DELETE SET NULL
+);
+
+CREATE INDEX ix_wa_inbox ON whatsapp_conversations (tenant_id, status, updated_at);
+
+CREATE TABLE whatsapp_messages (
+	id UUID DEFAULT gen_random_uuid() NOT NULL,
+	tenant_id UUID,
+	conversation_id UUID,
+	customer_id UUID,
+	endpoint VARCHAR(64) NOT NULL,
+	phone_number_id VARCHAR(32) NOT NULL,
+	wamid VARCHAR(255),
+	dedupe VARCHAR(128) NOT NULL,
+	direction VARCHAR(4) NOT NULL,
+	status VARCHAR(24) NOT NULL,
+	purpose VARCHAR(32) NOT NULL,
+	category VARCHAR(36) NOT NULL,
+	content TEXT,
+	template_id UUID,
+	actor UUID,
+	sale_id UUID,
+	due_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+	created_at TIMESTAMP WITH TIME ZONE DEFAULT now() NOT NULL,
+	attempts INTEGER DEFAULT '0' NOT NULL,
+	priority INTEGER DEFAULT '5' NOT NULL,
+	decision VARCHAR(120),
+	sent_at TIMESTAMP WITH TIME ZONE,
+	delivered_at TIMESTAMP WITH TIME ZONE,
+	pricing_type VARCHAR(64),
+	billable BOOLEAN,
+	free_tier BOOLEAN,
+	rate_id UUID,
+	rate NUMERIC(16, 6),
+	estimate NUMERIC(16, 6),
+	estimated_tax NUMERIC(16, 6),
+	actual NUMERIC(16, 6),
+	actual_tax NUMERIC(16, 6),
+	invoice VARCHAR(128),
+	market VARCHAR(8) DEFAULT 'IN' NOT NULL,
+	currency VARCHAR(3) DEFAULT 'INR' NOT NULL,
+	PRIMARY KEY (id),
+	FOREIGN KEY(tenant_id, conversation_id) REFERENCES whatsapp_conversations (tenant_id, id) ON DELETE CASCADE,
+	FOREIGN KEY(tenant_id) REFERENCES tenants (id) ON DELETE CASCADE,
+	FOREIGN KEY(customer_id) REFERENCES customers (id) ON DELETE SET NULL,
+	UNIQUE (wamid),
+	UNIQUE (dedupe),
+	FOREIGN KEY(template_id) REFERENCES whatsapp_templates (id),
+	FOREIGN KEY(actor) REFERENCES users (id) ON DELETE SET NULL,
+	FOREIGN KEY(sale_id) REFERENCES sales (id) ON DELETE SET NULL,
+	FOREIGN KEY(rate_id) REFERENCES whatsapp_rate_cards (id)
+);
+
+CREATE INDEX ix_wa_activity ON whatsapp_messages (tenant_id, created_at);
+
+CREATE INDEX ix_wa_contact ON whatsapp_messages (endpoint, created_at);
+
+CREATE INDEX ix_wa_schedule ON whatsapp_messages (due_at, priority) WHERE status = 'queued';
+
+CREATE INDEX ix_wa_thread ON whatsapp_messages (tenant_id, conversation_id, created_at);
+
+CREATE INDEX ix_wa_usage ON whatsapp_messages (phone_number_id, delivered_at, category);
+
+CREATE INDEX ix_wa_customer_sent ON whatsapp_messages (tenant_id, customer_id, sent_at);
+CREATE INDEX ix_wa_delivery_period ON whatsapp_messages (coalesce(delivered_at, created_at));
+
+
+-- Family business controls within a tenant
+ALTER TABLE branches ADD CONSTRAINT uq_branch_tenant_id UNIQUE (tenant_id,id);
+ALTER TABLE users ADD CONSTRAINT uq_user_tenant_id UNIQUE (tenant_id,id);
+CREATE TABLE family_grants (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    branch_id uuid NOT NULL,
+    user_id uuid NOT NULL,
+    role varchar(16) NOT NULL CHECK (role IN ('manager','accountant','viewer')),
+    financial boolean NOT NULL DEFAULT false,
+    UNIQUE (tenant_id,user_id,branch_id),
+    FOREIGN KEY (tenant_id,branch_id) REFERENCES branches(tenant_id,id) ON DELETE CASCADE,
+    FOREIGN KEY (tenant_id,user_id) REFERENCES users(tenant_id,id) ON DELETE CASCADE
+);
+CREATE TABLE business_contacts (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    branch_id uuid NOT NULL,
+    customer_id uuid NOT NULL,
+    notes text NOT NULL DEFAULT '',
+    follow_up date,
+    UNIQUE (tenant_id,branch_id,customer_id),
+    FOREIGN KEY (tenant_id,branch_id) REFERENCES branches(tenant_id,id) ON DELETE CASCADE,
+    FOREIGN KEY (tenant_id,customer_id) REFERENCES customers(tenant_id,id) ON DELETE CASCADE
+);
+CREATE INDEX ix_contact_follow_up ON business_contacts (tenant_id,branch_id,follow_up);
+CREATE TABLE business_expenses (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id uuid NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    branch_id uuid NOT NULL,
+    created_by uuid NOT NULL,
+    incurred_on date NOT NULL,
+    category varchar(32) NOT NULL,
+    description varchar(255) NOT NULL,
+    amount numeric(12,2) NOT NULL CHECK (amount > 0),
+    receipt bytea,
+    media_type varchar(32),
+    created_at timestamptz NOT NULL DEFAULT now(),
+    voided_at timestamptz,
+    void_reason text,
+    FOREIGN KEY (tenant_id,branch_id) REFERENCES branches(tenant_id,id) ON DELETE CASCADE,
+    FOREIGN KEY (tenant_id,created_by) REFERENCES users(tenant_id,id)
+);
+CREATE INDEX ix_expense_date ON business_expenses (tenant_id,branch_id,incurred_on);

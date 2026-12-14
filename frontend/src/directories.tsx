@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import { CustomerAccount } from './customer-accounts'
 import { ArrowUpRight, Building2, Pencil, Plus, UsersRound } from 'lucide-react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { can, label, money, pathWith, roles, useApi, useWrite, type Custom, type Entity, type Page, type Profile, type RecordRow, type Row } from './api'
@@ -69,7 +70,7 @@ export function Directory({ kind, profile }: { kind: 'customer' | 'supplier'; pr
   const [search, setSearch] = useState('')
   const [offset, setOffset] = useState(0)
   const [drawer, setDrawer] = useState<{ entity: Master; row?: Row }>()
-  const [settle, setSettle] = useState(false)
+  const [settle, setSettle] = useState<number>()
   const customer = kind === 'customer'
   const path = customer ? '/customers' : '/suppliers'
   const canEdit = can(profile.user.role, customer ? roles.sales : roles.purchases)
@@ -105,6 +106,7 @@ export function Directory({ kind, profile }: { kind: 'customer' | 'supplier'; pr
               <div key={key}><dt>{label(key)}</dt><dd>{typeof detail.data?.[key] === 'boolean' ? detail.data[key] ? 'Yes' : 'No' : asText(detail.data?.[key]) || '—'}</dd></div>)}
           </dl>
           {customer ? <>
+            {!profile.support_mode && <CustomerAccount key={id} id={id} profile={profile} settle={setSettle} />}
             <div className="section-heading"><h3 className="grow">Family members</h3>{canEdit && <Button onClick={() => setDrawer({ entity: 'family_member' })}><Plus size={16} /> Add family member</Button>}</div>
             <Table rows={asRows(detail.data.family_members)} columns={[
               { key: 'name' }, { key: 'relation', label: 'Relationship' }, { key: 'phone' }, ...dynamicColumns(familyDefs.data),
@@ -116,7 +118,7 @@ export function Directory({ kind, profile }: { kind: 'customer' | 'supplier'; pr
             ]} /></>}
           </> : <>
             <div className="account-card"><div><span>Outstanding payable</span><strong>{money(balance)}</strong></div>
-              {canSettle && <Button variant="primary" onClick={() => setSettle(true)} disabled={Number(balance) <= 0}>Settle payment</Button>}</div>
+              {canSettle && <Button variant="primary" onClick={() => setSettle(Number(balance))} disabled={Number(balance) <= 0}>Settle payment</Button>}</div>
             <ErrorLine error={ledger.error ?? outstanding.error} />
             {ledger.data && <Table rows={ledger.data.items} columns={[dateColumn('entry_date', 'Date'), { key: 'reference_type', label: 'Entry' }, moneyColumn('debit'), moneyColumn('credit'), moneyColumn('running_balance', 'Balance')]} />}
             {canEdit && <Button variant="quiet" disabled={write.isPending} onClick={() => write.mutate({ path: `${path}/${id}`, method: detail.data?.is_active ? 'DELETE' : 'PATCH', body: detail.data?.is_active ? undefined : { is_active: true } })}>{detail.data.is_active ? 'Deactivate supplier' : 'Reactivate supplier'}</Button>}
@@ -126,18 +128,18 @@ export function Directory({ kind, profile }: { kind: 'customer' | 'supplier'; pr
       </section>
     </div>
     {drawer && <MasterDrawer key={`${drawer.entity}:${drawer.row?.id ?? 'new'}`} entity={drawer.entity} row={drawer.row} customerId={id ?? undefined} onClose={() => setDrawer(undefined)} onSaved={saved => { if (drawer.entity !== 'family_member') select(saved.id) }} />}
-    {settle && id && <Settlement supplierId={id} balance={Number(balance)} onClose={() => setSettle(false)} />}
+    {settle !== undefined && id && <Settlement kind={kind} partyId={id} balance={settle} onClose={() => setSettle(undefined)} />}
   </div>
 }
 
-function Settlement({ supplierId, balance, onClose }: { supplierId: string; balance: number; onClose: () => void }) {
+function Settlement({ kind, partyId, balance, onClose }: { kind: 'customer' | 'supplier'; partyId: string; balance: number; onClose: () => void }) {
   const [amount, setAmount] = useState(String(balance))
   const [mode, setMode] = useState('bank_transfer')
   const [ref, setRef] = useState('')
   const write = useWrite()
-  return <Modal title="Settle supplier payment" onClose={onClose}><form className="stack" onSubmit={event => {
+  return <Modal title={kind === 'customer' ? 'Collect customer payment' : 'Settle supplier payment'} onClose={onClose}><form className="stack" onSubmit={event => {
     event.preventDefault()
-    write.mutate({ path: '/payments/settle', body: { party_type: 'supplier', party_id: supplierId, amount, mode, external_ref: ref || null } }, { onSuccess: onClose })
+    write.mutate({ path: '/payments/settle', body: { party_type: kind, party_id: partyId, amount, mode, external_ref: ref || null } }, { onSuccess: onClose })
   }}><Badge value={`Outstanding ${money(balance)}`} /><Field label="Amount" required><Input type="number" step="0.01" min="0.01" max={balance} required value={amount} onChange={event => setAmount(event.target.value)} /></Field>
     <Field label="Payment mode"><select className="input" value={mode} onChange={event => setMode(event.target.value)}>{['bank_transfer', 'cash', 'upi', 'card'].map(value => <option key={value} value={value}>{label(value)}</option>)}</select></Field>
     <Field label="Payment reference"><Input value={ref} onChange={event => setRef(event.target.value)} /></Field>

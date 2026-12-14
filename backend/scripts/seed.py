@@ -263,7 +263,8 @@ async def demo_sales(repo, tenant, branches, owner, items, customers, today: dat
             if not held:
                 paid = sale.grand_total if index < 2 or index % 5 != 4 else money(sale.grand_total * Decimal("0.60"))
                 tender = SaleTender(mode=("cash", "upi", "card")[index % 3], amount=paid)
-                await complete_sale(repo, actor, sale, lines, batches, [tender])
+                await complete_sale(repo, DEMO_REQUEST, actor, sale, lines, batches, [tender])
+                sale.completed_at = min(when, now)
             await record_transaction(repo, DEMO_REQUEST, actor, sale, entity="sale", action=f"sale.{sale.status}")
 
     for index in range(2):

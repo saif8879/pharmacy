@@ -23,7 +23,7 @@ class Tender(Input):
 
 
 class SaleTender(Tender):
-    mode: Literal["cash", "upi", "card", "credit"]
+    mode: Literal["cash", "upi", "card", "bank_transfer", "credit"]
 
 
 class PurchaseLineInput(Input):

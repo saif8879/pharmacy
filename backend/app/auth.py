@@ -128,9 +128,16 @@ async def logout(payload: Refresh, request: Request, session: Session) -> Respon
 @router.get("/me")
 async def me(context: Context, repo: Repository) -> CurrentProfile:
     branches = await repo.session.scalars(accessible_branches(repo, context.user))
+    tenant = TenantProfile.model_validate(context.tenant)
+    profiles = [BranchProfile.model_validate(branch) for branch in branches]
+    if context.role == "family_member":
+        tenant.settings = {}
+        tenant.owner_contact = None
+        for profile in profiles:
+            profile.printer_config = {}
     return CurrentProfile(
-        user=UserProfile.model_validate(context.user), tenant=TenantProfile.model_validate(context.tenant),
-        active_branch_id=context.branch_id, branches=[BranchProfile.model_validate(branch) for branch in branches],
+        user=UserProfile.model_validate(context.user), tenant=tenant,
+        active_branch_id=context.branch_id, branches=profiles,
         feature_flags=tenant_features(context.tenant), whatsapp_enabled=await whatsapp_available(repo, context.tenant),
         subscription_status=effective_subscription_status(context.tenant),
         subscription_ends_at=context.tenant.subscription_ends_at, support_mode=context.support_mode,

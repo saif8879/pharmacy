@@ -170,7 +170,7 @@ async def update_branch(
 
 @router.get("/users")
 async def list_users(owner: Owner, repo: Repository) -> list[UserProfile]:
-    users = await repo.session.scalars(repo.select(User).order_by(User.created_at, User.id))
+    users = await repo.session.scalars(repo.select(User).where(User.role != "family_member").order_by(User.created_at, User.id))
     return [UserProfile.model_validate(user) for user in users]
 
 
@@ -202,7 +202,7 @@ async def update_user(
     password_hash = await hash_password(payload.password) if payload.password is not None else None
     tenant = await lock_tenant(repo, owner)
     user = await repo.get(User, user_id)
-    if user is None:
+    if user is None or user.role == "family_member":
         raise HTTPException(404, "User not found")
     if payload.is_active is True and not user.is_active:
         await enforce_limit(repo, tenant, User, "max_users", "user")

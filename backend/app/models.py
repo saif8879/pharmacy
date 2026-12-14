@@ -1,5 +1,5 @@
 from sqlalchemy import (
-    Boolean, CheckConstraint, Date, DateTime, ForeignKey, Index, Integer,
+    Boolean, CheckConstraint, Date, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, LargeBinary,
     Numeric, SmallInteger, String, Text, UniqueConstraint, text,
 )
 from sqlalchemy.dialects.postgresql import ENUM, INET, JSONB, UUID
@@ -99,6 +99,7 @@ class Branch(Base):
     __tablename__ = "branches"
     __table_args__ = (
         UniqueConstraint("tenant_id", "code"),
+        UniqueConstraint("tenant_id", "id", name="uq_branch_tenant_id"),
         Index("idx_branches_tenant", "tenant_id"),
     )
 
@@ -123,6 +124,7 @@ user_role = ENUM(
     'purchase_manager',
     'cashier',
     'accountant',
+    'family_member',
     name="user_role",
     metadata=Base.metadata,
 )
@@ -132,6 +134,7 @@ class User(Base):
     __tablename__ = "users"
     __table_args__ = (
         UniqueConstraint("tenant_id", "email"),
+        UniqueConstraint("tenant_id", "id", name="uq_user_tenant_id"),
         Index("idx_users_tenant_role", "tenant_id", "role"),
     )
 
@@ -226,10 +229,34 @@ class Supplier(Base):
     )
 
 
+class CustomerCare(Base):
+    __tablename__ = "customer_care"
+
+    id = mapped_column(UUID, ForeignKey("customers.id", ondelete="CASCADE"), primary_key=True)
+    tenant_id = mapped_column(UUID, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    conditions = mapped_column(String(500), nullable=False, server_default=text("''"))
+    medical_consent = mapped_column(Boolean, nullable=False, server_default=text("FALSE"))
+    credit_consent = mapped_column(Boolean, nullable=False, server_default=text("FALSE"))
+    version = mapped_column(Integer, nullable=False, server_default=text("1"))
+
+
+class CreditPolicy(Base):
+    __tablename__ = "credit_policies"
+
+    tenant_id = mapped_column(UUID, ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True)
+    credit_limit = mapped_column(Numeric(12, 2), CheckConstraint("credit_limit >= 0"))
+    max_days = mapped_column(Integer, CheckConstraint("max_days BETWEEN 1 AND 36500"))
+    recipients = mapped_column(JSONB, nullable=False, server_default=text("'{}'::jsonb"))
+    medical_template = mapped_column(String(100))
+    credit_template = mapped_column(String(100))
+
+
 class Customer(Base):
     __tablename__ = "customers"
     __table_args__ = (
         UniqueConstraint("tenant_id", "phone"),
+        UniqueConstraint("tenant_id", "id", name="uq_customer_network_ref"),
+        Index("ix_customer_phone_digits", "tenant_id", text("regexp_replace(phone, '[^0-9]', '', 'g')")),
         Index("idx_customers_tenant_name", "tenant_id", "name"),
         Index(
             "idx_customers_custom_fields",
@@ -515,6 +542,7 @@ class Sale(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "branch_id", "invoice_no"),
         Index("idx_sales_tenant_date", "tenant_id", "branch_id", text("created_at DESC")),
+        Index("idx_sales_customer", "tenant_id", "customer_id", "completed_at"),
         Index(
             "idx_sales_held",
             "tenant_id",
@@ -538,6 +566,7 @@ class Sale(Base):
     doctor_id = mapped_column(UUID, ForeignKey("doctors.id"))
     status = mapped_column(sale_status, nullable=False, server_default=text("'completed'"))
     source = mapped_column(String(20), nullable=False, server_default=text("'pos'"))
+    completed_at = mapped_column(DateTime(timezone=True))
     subtotal = mapped_column(Numeric(12, 2), nullable=False, server_default=text("0"))
     discount_total = mapped_column(Numeric(12, 2), nullable=False, server_default=text("0"))
     tax_total = mapped_column(Numeric(12, 2), nullable=False, server_default=text("0"))
@@ -559,8 +588,11 @@ class SaleItem(Base):
     id = mapped_column(UUID, primary_key=True, server_default=text("gen_random_uuid()"))
     tenant_id = mapped_column(UUID, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
     sale_id = mapped_column(UUID, ForeignKey("sales.id", ondelete="CASCADE"), nullable=False)
-    item_id = mapped_column(UUID, ForeignKey("items.id"), nullable=False)
-    batch_id = mapped_column(UUID, ForeignKey("item_batches.id"), nullable=False)
+    item_id = mapped_column(UUID, ForeignKey("items.id"))
+    batch_id = mapped_column(UUID, ForeignKey("item_batches.id"))
+    __table_args__ = (CheckConstraint("(service_name IS NULL AND item_id IS NOT NULL AND batch_id IS NOT NULL) OR (service_name IS NOT NULL AND item_id IS NULL AND batch_id IS NULL AND unit_cost IS NOT NULL)", name="ck_sale_line_kind"),)
+    service_name = mapped_column(String(255))
+    unit_cost = mapped_column(Numeric(12, 2), CheckConstraint("unit_cost >= 0"))
     qty = mapped_column(Integer, CheckConstraint("qty > 0"), nullable=False)
     returned_qty = mapped_column(Integer, nullable=False, server_default=text("0"))
     unit_price = mapped_column(Numeric(12, 2), nullable=False)
@@ -683,3 +715,56 @@ class AuditLog(Base):
         nullable=False,
         server_default=text("NOW()"),
     )
+
+
+def business_key(target, column):
+    return ForeignKeyConstraint(["tenant_id", column], [target + ".tenant_id", target + ".id"], ondelete="CASCADE")
+
+
+class BusinessRow:
+    id = mapped_column(UUID, primary_key=True, server_default=text("gen_random_uuid()"))
+    tenant_id = mapped_column(UUID, ForeignKey("tenants.id", ondelete="CASCADE"), nullable=False)
+    branch_id = mapped_column(UUID, nullable=False)
+
+
+class FamilyGrant(BusinessRow, Base):
+    __tablename__ = "family_grants"
+    __table_args__ = (
+        business_key("branches", "branch_id"), business_key("users", "user_id"),
+        UniqueConstraint("tenant_id", "user_id", "branch_id"),
+        CheckConstraint("role IN ('manager','accountant','viewer')"),
+    )
+    user_id = mapped_column(UUID, nullable=False)
+    role = mapped_column(String(16), nullable=False)
+    financial = mapped_column(Boolean, nullable=False, server_default=text("false"))
+
+
+class BusinessContact(BusinessRow, Base):
+    __tablename__ = "business_contacts"
+    __table_args__ = (
+        business_key("branches", "branch_id"), business_key("customers", "customer_id"),
+        UniqueConstraint("tenant_id", "branch_id", "customer_id"),
+        Index("ix_contact_follow_up", "tenant_id", "branch_id", "follow_up"),
+    )
+    customer_id = mapped_column(UUID, nullable=False)
+    notes = mapped_column(Text, nullable=False, server_default=text("''"))
+    follow_up = mapped_column(Date)
+
+
+class Expense(BusinessRow, Base):
+    __tablename__ = "business_expenses"
+    __table_args__ = (
+        business_key("branches", "branch_id"),
+        ForeignKeyConstraint(["tenant_id", "created_by"], ["users.tenant_id", "users.id"]),
+        Index("ix_expense_date", "tenant_id", "branch_id", "incurred_on"),
+    )
+    created_by = mapped_column(UUID, nullable=False)
+    incurred_on = mapped_column(Date, nullable=False)
+    category = mapped_column(String(32), nullable=False)
+    description = mapped_column(String(255), nullable=False)
+    amount = mapped_column(Numeric(12, 2), CheckConstraint("amount > 0"), nullable=False)
+    receipt = mapped_column(LargeBinary, deferred=True)
+    media_type = mapped_column(String(32))
+    created_at = mapped_column(DateTime(timezone=True), nullable=False, server_default=text("now()"))
+    voided_at = mapped_column(DateTime(timezone=True))
+    void_reason = mapped_column(Text)

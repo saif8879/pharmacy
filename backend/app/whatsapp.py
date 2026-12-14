@@ -5,10 +5,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import Field, model_validator
 
 from app.audit import record_audit_log
+from app.wa_core import ensure_link
 from app.custom_fields import validate_custom_fields
 from app.dependencies import Repository, TenantContext, require_feature, require_roles
 from app.master_schemas import FamilyCreate
-from app.masters import apply_changes, family_query, master_data
+from app.masters import apply_changes, family_query, master_data, matching_customer
 from app.models import Customer, CustomerFamilyMember, Sale
 from app.report_data import SALE_STATES
 from app.sales import save_sale
@@ -28,6 +29,7 @@ class FamilyInput(FamilyCreate):
 
 
 class PatientInput(Input):
+    whatsapp_opt_in: bool | None = None
     phone: ShortText
     name: Name
     custom_fields: dict[str, Any] = Field(default_factory=dict)
@@ -57,7 +59,7 @@ async def audit(repo, request, actor, *, action, entity, entity_id=None, details
 
 
 async def patient_by_phone(repo, phone):
-    return await repo.session.scalar(repo.select(Customer).where(Customer.phone == phone))
+    return await matching_customer(repo, phone)
 
 
 async def opted_in_patient(repo, id_):
@@ -111,9 +113,14 @@ async def upsert_patient(payload: PatientInput, request: Request, response: Resp
         patient = Customer(id=uuid4(), phone=payload.phone)
         repo.add(patient)
     patient.name = payload.name
-    patient.whatsapp_opt_in = True
+    if payload.whatsapp_opt_in is not None:
+        patient.whatsapp_opt_in = payload.whatsapp_opt_in
     patient.custom_fields = fields
     await repo.session.flush()
+    link = await ensure_link(repo, patient)
+    if not patient.whatsapp_opt_in:
+        link.consent, link.paused, link.challenge = False, True, None
+        link.preferences = {}
     member_ids = []
     for entry in payload.family_members:
         member = None
@@ -135,7 +142,7 @@ async def upsert_patient(payload: PatientInput, request: Request, response: Resp
         member_ids.append(member.id)
     await audit(repo, request, actor, action="whatsapp.patient_create" if created else "whatsapp.patient_update",
                 entity="customer", entity_id=patient.id,
-                details={"whatsapp_opt_in": True, "family_member_ids": member_ids, "branch_id": branch})
+                details={"whatsapp_opt_in": patient.whatsapp_opt_in, "family_member_ids": member_ids, "branch_id": branch})
     await commit(repo)
     family = await repo.session.scalars(family_query(repo, patient.id))
     response.status_code = 201 if created else 200
@@ -143,7 +150,12 @@ async def upsert_patient(payload: PatientInput, request: Request, response: Resp
     return {"patient": master_data(patient), "family_members": [master_data(member) for member in family]}
 
 
-@router.get("/medicine-availability")
+# No WhatsApp order or availability route. These helpers require a staff
+# session and remain available solely inside the authenticated counter.
+counter_router = APIRouter(prefix="/api/v1/counter", tags=["Authenticated pharmacy counter"])
+
+
+@counter_router.get("/medicine-availability")
 async def medicine_availability(
     q: QueryText, request: Request, actor: WhatsAppActor, repo: Repository, limit: SearchLimit = 20,
 ):
@@ -157,9 +169,9 @@ async def medicine_availability(
     } for match in matches]}
 
 
-@router.post("/sale-draft", status_code=201)
+@counter_router.post("/sale-draft", status_code=201)
 async def create_draft(payload: SaleDraft, request: Request, actor: WhatsAppActor, repo: Repository):
     await lock_branch(repo, actor)
     await opted_in_patient(repo, payload.customer_id)
     sale = SaleCreate(status="held", **payload.model_dump())
-    return await save_sale(sale, request, actor, repo, actor_type="whatsapp_agent")
+    return await save_sale(sale, request, actor, repo)

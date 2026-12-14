@@ -79,6 +79,37 @@ password through `PHARMACY_DEMO_PASSWORD` on the seed process.
 
 Demo product labels, patient details, GST rates, and prices are fictional.
 
+## Family business
+
+Open **Family business** as an owner to manage businesses, member access,
+sales, expenses, customer follow-ups and financial reports. Each business
+uses an existing branch ledger. See the [family business guide](docs/FAMILY_BUSINESS.md)
+for role permissions, calculation rules and deployment.
+
+## Customer accounts, credit and WhatsApp alerts
+
+Use **Settings → Credit & alerts** as an owner. A single pharmacy account
+shares its customers and limits across all its branches. Separate pharmacy
+accounts remain isolated. Leave either limit blank to disable it. A zero
+amount permits only fully paid sales. With a 30-day rule, any open invoice
+aged 30 or more calendar days in the pharmacy time zone stops further credit.
+The age starts at completion, including for a previously held bill. The limit
+includes the unpaid portion of the current bill. Returns and payments reduce
+the balance, and fully paid sales remain possible.
+
+Owners and pharmacists can record conditions in the customer profile. At Sales,
+select the customer or enter a complete mobile number and confirm the displayed
+name. Cashiers see a review flag. Clinical and credit review notices stay in
+the authorized branch workspace. A family purchase keeps the balance with the
+primary account. Owners and accountants can collect outstanding invoices at
+their issuing branch, oldest first. Account totals refresh every 2.5 seconds
+while visible. Checkout rechecks the limits under database locks.
+
+The platform uses one central sender. See the [WhatsApp setup and operating
+guide](docs/CENTRAL_WHATSAPP.md) for the migration, consent, inbox, reporting,
+pricing and privacy procedures. Customer-facing WhatsApp notices exclude
+prescription details, diagnoses, medicines, balances and invoice attachments.
+
 ## Inventory operations
 
 - **Import medicines** in Inventory downloads a CSV template with the tenant's
@@ -125,7 +156,7 @@ replacing the hash and recreating the backend. Existing platform sessions are
 invalidated after the configuration change.
 
 Super Admin can onboard a pharmacy, manage its feature flags and active user
-and branch limits, and configure its WhatsApp connection. Suspending a pharmacy
+and branch limits, and enable access to the central WhatsApp inbox. Suspending a pharmacy
 revokes its sessions and blocks tenant access and authentication until
 reactivation. A suspension reason is optional and recorded in the audit log.
 Reactivated staff sign in again.

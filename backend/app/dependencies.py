@@ -7,7 +7,7 @@ from fastapi import Depends, Header, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import Branch, Tenant, User
+from app.models import Branch, FamilyGrant, Tenant, User
 from app.features import disabled_pharmacy, tenant_features
 from app.repository import TenantRepository
 from app.schemas import ROLES
@@ -63,6 +63,9 @@ async def active_identity(session: AsyncSession, claims: TokenClaims, *, lock: b
 
 def accessible_branches(repo: TenantRepository, user: User):
     query = repo.select(Branch).where(Branch.is_active.is_(True))
+    if user.role == "family_member":
+        branches = repo.select(FamilyGrant).where(FamilyGrant.user_id == user.id).with_only_columns(FamilyGrant.branch_id)
+        return query.where(Branch.id.in_(branches)).order_by(Branch.created_at, Branch.id)
     if user.role != "owner_admin" or user.branch_id is not None:
         query = query.where(Branch.id == user.branch_id)
     return query.order_by(Branch.created_at, Branch.id)
@@ -99,14 +102,20 @@ async def get_current_context(
     request.state.user_id = str(claims.platform_admin_id if support_mode else user.id)
     repo = TenantRepository(session, tenant.id)
 
-    if user.role != "owner_admin" and user.branch_id is None:
+    family = user.role == "family_member"
+    route = request.scope["route"].path
+    definitions = (route == "/api/v1/custom-fields" and request.method == "GET"
+                   and request.query_params.get("entity_type") in {"sale", "customer"})
+    if family and not (route == "/api/v1/auth/me" or route.startswith("/api/v1/family/") or definitions):
+        raise HTTPException(403, "Family accounts only have access to the business workspace")
+    if not family and user.role != "owner_admin" and user.branch_id is None:
         raise HTTPException(403, "An active branch assignment is required")
     if user.branch_id is not None and selected_branch_id not in (None, user.branch_id):
         raise HTTPException(403, "Branch access denied")
 
     selected = selected_branch_id or user.branch_id
     if selected is None:
-        branch = await default_branch(repo, tenant)
+        branch = await session.scalar(accessible_branches(repo, user).limit(1)) if family else await default_branch(repo, tenant)
     else:
         branch = await session.scalar(accessible_branches(repo, user).where(Branch.id == selected))
         if branch is None:

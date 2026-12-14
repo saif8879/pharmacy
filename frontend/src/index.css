@@ -13,6 +13,10 @@
   input[type=checkbox] { accent-color: #075E54; width: 16px; height: 16px; }
 }
 @layer components {
+  .customer-balance { @apply rounded-xl border border-brand-deep bg-brand-soft p-4 text-sm; overflow-wrap: anywhere; }
+  .account-entry { @apply rounded-lg border border-slate-200 bg-white p-3 text-sm leading-6; }
+  .account-entry summary { @apply cursor-pointer; }
+  .account-entry p { @apply mt-2 border-t border-slate-200 pt-2 text-muted; }
   .stack { @apply flex min-w-0 flex-col gap-4; }
   .actions { @apply flex min-w-0 flex-wrap items-center gap-2; }
   .panel { @apply min-w-0 rounded-2xl border border-line bg-surface p-5; }
@@ -90,7 +94,7 @@
   .brand small { @apply ml-1 text-sm font-semibold text-brand-deep; }
   .avatar { @apply inline-grid h-9 w-9 shrink-0 place-items-center rounded-full bg-brand-soft font-bold text-brand-deep; }
   .app-shell { @apply min-h-screen; display: grid; grid-template-columns: 215px minmax(0, 1fr); }
-  .sidebar { @apply sticky top-0 flex h-screen flex-col border-r border-line bg-surface px-4 py-6; }
+  .sidebar { @apply sticky top-0 flex h-screen flex-col overflow-y-auto border-r border-line bg-surface px-4 py-6; }
   .sidebar-group { @apply mt-10; }
   .side-nav { @apply flex flex-col gap-1; }
   .side-nav a { @apply flex min-h-10 items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-muted hover:bg-brand-pale hover:text-brand-deep; }
@@ -269,4 +273,20 @@
   .barcode-dialog .modal-body { overflow: visible; padding: 0; }
   .barcode-grid.barcode-a4 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .barcode-grid.barcode-thermal { grid-template-columns: 54mm; }
+}
+
+@layer components {
+  .wa-inbox { @apply grid gap-4 items-start; grid-template-columns: minmax(275px, 320px) minmax(0, 1fr); }
+  .wa-list { @apply flex flex-col overflow-y-auto divide-y divide-line; max-height: 60vh; }
+  .wa-list button { @apply text-left p-3 text-sm hover:bg-brand-pale; }
+  .wa-list button[aria-pressed=true] { @apply bg-brand-soft border-l-4 border-brand-deep; }
+  .wa-list small, .wa-bubble small { @apply block text-muted text-xs mt-1; }
+  .wa-stream { @apply flex flex-col-reverse gap-3 p-4 rounded-xl border border-line bg-canvas overflow-y-auto; min-height: 260px; height: 41vh; }
+  .wa-bubble { @apply rounded-xl shadow-sm bg-white px-4 py-3 max-w-[85%] self-start text-sm whitespace-pre-wrap; overflow-wrap: anywhere; }
+  .wa-out { @apply self-end bg-brand-soft border border-brand/30; }
+  .wa-metrics { @apply grid gap-3; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); }
+  .wa-metrics div { @apply flex flex-col bg-canvas border border-line rounded-xl p-3; }
+  .wa-metrics small { @apply text-muted font-medium; }
+  .wa-metrics strong { @apply text-brand-deep text-lg; overflow-wrap: anywhere; }
+  @media (max-width: 850px) { .wa-inbox { grid-template-columns: minmax(0, 1fr); } .wa-list { max-height: 230px; } }
 }

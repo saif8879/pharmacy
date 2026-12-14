@@ -42,7 +42,7 @@ class WhatsAppClient:
         self.http = http
         self.path = f"{settings.whatsapp_graph_version}/{config.phone_number_id}"
         self.headers = {"Authorization": f"Bearer {open_access_token(settings, config)}"}
-        self.tenant_id = str(config.tenant_id)
+        self.sender = config.phone_number_id
 
     async def _post(self, endpoint: str, **kwargs) -> dict:
         for attempt in range(3):
@@ -58,7 +58,7 @@ class WhatsAppClient:
                 code = error.get("code") if isinstance(error, dict) else None
                 if response.is_success:
                     logger.info("whatsapp_graph_accepted", extra={"fields": {
-                        "tenant_id": self.tenant_id, "operation": endpoint, "status_code": response.status_code,
+                        "phone_number_id": self.sender, "operation": endpoint, "status_code": response.status_code,
                     }})
                     return data
                 # Rate limits and rejected connections can be retried without replaying an accepted message.
@@ -66,7 +66,7 @@ class WhatsAppClient:
                     endpoint == "media" and response.status_code >= 500
                 )
                 logger.warning("whatsapp_graph_rejected", extra={"fields": {
-                    "tenant_id": self.tenant_id, "operation": endpoint, "status_code": response.status_code,
+                    "phone_number_id": self.sender, "operation": endpoint, "status_code": response.status_code,
                     "graph_error_code": code if isinstance(code, int) else None,
                 }})
                 if not retryable or attempt == 2:
@@ -80,29 +80,18 @@ class WhatsAppClient:
             await asyncio.sleep(0.25 * 2**attempt)
         raise WhatsAppDeliveryError()
 
-    async def message(self, to: str, message_type: str, content: dict) -> str:
-        data = await self._post("messages", json={
-            "messaging_product": "whatsapp", "recipient_type": "individual",
-            "to": to, "type": message_type, message_type: content,
-        })
+    async def send(self, message_id, to, template, body):
+        payload = {"messaging_product": "whatsapp", "recipient_type": "individual", "to": to,
+                   "biz_opaque_callback_data": str(message_id)}
+        if template:
+            payload.update(type="template", template={"name": template.name, "language": {"code": template.language}})
+        else:
+            payload.update(type="text", text={"body": body, "preview_url": False})
+        data = await self._post("messages", json=payload)
         messages = data.get("messages")
         if not isinstance(messages, list) or not messages or not isinstance(messages[0], dict):
             raise WhatsAppDeliveryError()
-        message_id = messages[0].get("id")
-        if not isinstance(message_id, str) or not message_id:
+        identifier = messages[0].get("id")
+        if not isinstance(identifier, str) or not 0 < len(identifier) <= 255:
             raise WhatsAppDeliveryError()
-        return message_id
-
-    async def template(self, to, name, language, *, components=None):
-        template = {"name": name, "language": {"code": language}}
-        if components:
-            template["components"] = components
-        return await self.message(to, "template", template)
-
-    async def upload_pdf(self, filename, document):
-        data = await self._post("media", data={"messaging_product": "whatsapp", "type": "application/pdf"},
-                                files={"file": (filename, document, "application/pdf")})
-        media_id = data.get("id")
-        if not isinstance(media_id, str) or not media_id:
-            raise WhatsAppDeliveryError()
-        return media_id
+        return identifier

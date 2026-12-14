@@ -72,7 +72,7 @@ async def check_alerts(repo, actor):
     today = now.astimezone(tenant_zone(tenant)).date()
     existing = {
         (row.kind, row.target_id): row for row in await repo.session.scalars(
-            repo.select(Notification).where(Notification.branch_id == branch).with_for_update(),
+            repo.select(Notification).where(Notification.branch_id == branch, Notification.kind.not_in(("wa_review", "wa_refill", "wa_credit", "wa_delivery"))).with_for_update(),
         )
     }
     candidates = [alert async for alert in stock_alerts(repo, branch, today)]
@@ -99,13 +99,18 @@ async def check_alerts(repo, actor):
 
 def visible(repo, branch, role):
     query = repo.select(Notification).where(Notification.branch_id == branch, Notification.is_active.is_(True))
+    if role not in ("owner_admin", "pharmacist"):
+        query = query.where(Notification.kind.not_in(("wa_review", "wa_refill", "wa_credit", "wa_delivery")))
+    query = query.where(Notification.updated_at <= datetime.now(UTC))
     if role not in PAYABLE_ROLES:
         query = query.where(Notification.kind != "overdue_payable")
     return query
 
 
 def alert_data(row, context):
-    if row.kind == "overdue_payable":
+    if row.kind in ("wa_review", "wa_refill", "wa_credit", "wa_delivery"):
+        href = f"/customers?id={row.target_id}"
+    elif row.kind == "overdue_payable":
         href = (f"/suppliers?id={row.supplier_id}" if context.role == "accountant"
                 else f"/purchases?view=history&id={row.target_id}")
     else:
@@ -131,7 +136,7 @@ async def notifications(
             check = True
         if check:
             await check_alerts(repo, context)
-    query = visible(repo, branch, context.role)
+    query = visible(repo, branch, None if context.support_mode else context.role)
     total = await repo.session.scalar(select(func.count()).select_from(query.subquery()))
     unread = await repo.session.scalar(select(func.count()).select_from(
         query.where(~Notification.read_by.contains([str(context.user_id)])).subquery(),
@@ -152,7 +157,7 @@ async def run_check(context: Context, repo: Repository):
 @router.patch("/{notification_id}/read")
 async def mark_read(notification_id: UUID, context: Context, repo: Repository):
     branch = await branch_id_for(repo, context)
-    row = await repo.session.scalar(visible(repo, branch, context.role).where(
+    row = await repo.session.scalar(visible(repo, branch, None if context.support_mode else context.role).where(
         Notification.id == notification_id,
     ).with_for_update())
     if row is None:

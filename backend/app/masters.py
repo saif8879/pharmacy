@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, datetime
 from typing import Annotated
 from uuid import UUID
@@ -8,14 +9,15 @@ from sqlalchemy.exc import IntegrityError
 
 from app.admin import apply_changes, audit_change, commit
 from app.custom_fields import Entity, validate_custom_fields
-from app.dependencies import Repository, TenantContext, require_roles
+from app.dependencies import Context, Repository, TenantContext, require_roles
 from app.master_schemas import (
     CustomerCreate, CustomerPatch, DoctorCreate, DoctorPatch, FamilyCreate, FamilyPatch,
     ItemCreate, ItemPatch, MasterInput, MasterPage, SupplierCreate, SupplierPatch,
 )
 from app.medicine_index import sync_saved_item
-from app.models import Base, Customer, CustomerFamilyMember, Doctor, Item, Supplier, Tenant
+from app.models import Base, Customer, CustomerFamilyMember, Doctor, Item, Sale, Supplier, Tenant
 from app.repository import TenantRepository
+from app.wa_core import consent, detach, ensure_link, phone
 
 router = APIRouter(prefix="/api/v1", tags=["masters"])
 CustomerWriter = Annotated[TenantContext, Depends(require_roles("owner_admin", "pharmacist", "cashier"))]
@@ -31,9 +33,29 @@ def master_data(row: Base) -> dict:
     return {column.name: getattr(row, column.name) for column in row.__table__.c if column.name != "tenant_id"}
 
 
+def phone_match(value):
+    digits = re.sub("[^0-9]", "", value)
+    if not re.fullmatch(r"\+?[0-9() .-]+", value.strip()) or not 8 <= len(digits) <= 15:
+        return Customer.phone == value
+    options = [digits]
+    if re.fullmatch(r"(91)?[6-9]\d{9}", digits):
+        options = [digits[-10:], "91" + digits[-10:]]
+    return func.regexp_replace(Customer.phone, "[^0-9]", "", "g").in_(options)
+
+
+async def matching_customer(repo, value):
+    matches = list(await repo.session.scalars(repo.select(Customer).where(phone_match(value)).limit(2)))
+    if len(matches) > 1:
+        raise HTTPException(409, "Multiple records match this number. Verify the customer at the counter.")
+    return matches[0] if matches else None
+
+
 def filter_text(query, value: str, columns: tuple):
     if value := value.strip():
-        query = query.where(or_(*(column.icontains(value, autoescape=True) for column in columns)))
+        tests = [column.icontains(value, autoescape=True) for column in columns]
+        if any(column is Customer.phone for column in columns):
+            tests.append(phone_match(value))
+        query = query.where(or_(*tests))
     return query
 
 
@@ -58,7 +80,7 @@ async def master_or_404[Model: Base](repo: TenantRepository, model: type[Model],
 
 async def save_master[Model: Base](
     request: Request, actor: TenantContext, repo: TenantRepository, model: type[Model], entity: Entity,
-    payload: MasterInput, *, id_: UUID | None = None, parent: Customer | None = None,
+    payload: MasterInput, *, id_: UUID | None = None, parent: Customer | None = None, commit_now: bool = True,
 ) -> Model:
     await repo.get(Tenant, repo.tenant_id, lock=True)
     query = repo.select(model).where(model.id == id_)
@@ -69,6 +91,10 @@ async def save_master[Model: Base](
         raise HTTPException(404, "Record not found")
     before = master_data(row) if row is not None else None
     values = payload.model_dump(exclude_unset=row is not None, exclude={"custom_fields"})
+    if model is Customer and "phone" in values and (not row or row.phone != values["phone"]):
+        match = await matching_customer(repo, values["phone"])
+        if match and match.id != id_:
+            raise HTTPException(409, "This number already has a customer profile. Search by phone to reuse it.")
     if parent is not None:
         values["customer_id"] = parent.id
     values["custom_fields"] = await validate_custom_fields(
@@ -87,12 +113,22 @@ async def save_master[Model: Base](
         if getattr(error.orig, "sqlstate", None) != "23505":
             raise
         raise HTTPException(409, "A record with these details already exists") from error
+    if model is Customer:
+        link = await ensure_link(repo, row)
+        if before and phone(before["phone"]) != phone(row.phone):
+            await detach(repo, link, actor.user_id, "phone.changed")
+            row.whatsapp_opt_in = False
+        elif before and before["whatsapp_opt_in"] and not row.whatsapp_opt_in:
+            link.consent, link.paused, link.challenge = False, True, None
+            link.preferences = {}
+            consent(repo, link, "profile.withdraw", actor.user_id)
     action = "create" if before is None else "update"
     await audit_change(
         repo, request, actor, action=f"{entity}.{action}", entity_type=entity, entity_id=row.id,
         old_values=before, new_values=master_data(row),
     )
-    await commit(repo)
+    if commit_now:
+        await commit(repo)
     return row
 
 
@@ -130,10 +166,18 @@ async def create_customer(payload: CustomerCreate, request: Request, actor: Cust
 
 
 @router.get("/customers/{customer_id}")
-async def customer_detail(customer_id: UUID, repo: Repository):
+async def customer_detail(customer_id: UUID, repo: Repository, actor: Context):
     customer = await master_or_404(repo, Customer, customer_id)
     family = await repo.session.scalars(family_query(repo, customer.id))
-    return {**master_data(customer), "family_members": [master_data(member) for member in family], "sales_history": []}
+    history = []
+    if not actor.support_mode and actor.role in ("owner_admin", "pharmacist", "cashier", "accountant"):
+        recent = repo.select(Sale).where(
+            Sale.customer_id == customer_id, Sale.status.in_(("completed", "partially_returned", "returned")),
+        ).with_only_columns(Sale.id, Sale.branch_id, Sale.invoice_no, Sale.status, Sale.grand_total,
+                            Sale.paid_amount, Sale.due_amount, Sale.completed_at).order_by(
+            func.coalesce(Sale.completed_at, Sale.created_at).desc(), Sale.id.desc()).limit(5)
+        history = [dict(row) for row in (await repo.session.execute(recent)).mappings()]
+    return {**master_data(customer), "family_members": [master_data(member) for member in family], "sales_history": history}
 
 
 @router.patch("/customers/{customer_id}")

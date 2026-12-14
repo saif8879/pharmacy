@@ -1,112 +1,151 @@
 import { useState } from 'react'
-import { Check, Copy, KeyRound, MessageCircle, Send } from 'lucide-react'
-import { useWrite } from './api'
-import { usePlatformApi, usePlatformWrite } from './platform-api'
-import { PlatformSwitch } from './platform-controls'
-import { Badge, Button, ErrorLine, Field, Input, Loading } from './ui'
+import { CheckCheck, MessageCircle, Send, ShieldCheck } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { isReadOnly, label, localDate, pathWith, useApi, useWrite, type Page, type Profile, type Row } from './api'
+import { Badge, Button, Empty, ErrorLine, Field, Input, Loading, Modal, PageTitle, Pagination, SearchBox } from './ui'
 
-type Config = {
-  phone_number_id: string; waba_id: string; has_access_token: boolean; has_verify_token: boolean;
-  is_enabled: boolean; auto_send_invoice: boolean; refill_reminder_days: number; template_language: string;
-  invoice_template: string | null; refill_template: string | null; payment_due_template: string | null; webhook_path: string;
-}
-export function WhatsAppSettings({ tenantId }: { tenantId: string }) {
-  const settingsPath = `/tenants/${tenantId}/whatsapp`
-  const settings = usePlatformApi<Config>(settingsPath)
-  if (settings.isPending) return <Loading />
-  if (!settings.data) return <ErrorLine error={settings.error} />
-  return <WhatsAppForm key={tenantId} initial={settings.data} settingsPath={settingsPath} />
-}
+type Thread = Row & { preview: string; id: string; name: string; phone: string; status: string; assigned_to: string | null; last_in: string; person_id: string; customer_id: string; pharmacy: string }
+type Entry = Row & { id: string; at: string; body: string; direction: string; category: string; status: string; decision: string; estimate: number | null; actual: number | null; due_at: string }
+type Agent = { id: string; name: string }
+type Detail = Page<Entry> & { redirect: string | null; window_open: boolean; templates: { name: string; purpose: string; body: string; id: string }[]; activity: { action: string; actor: string; at: string }[] }
+const root = '/whatsapp/inbox'
+const quick = ['Hello, how can I help?', 'Thank you for contacting us.', 'Our team will get back to you shortly.']
 
-function WhatsAppForm({ initial, settingsPath }: { initial: Config; settingsPath: string }) {
-  const [config, setConfig] = useState(initial)
-  const [connected, setConnected] = useState(initial.is_enabled)
-  const [accessToken, setAccessToken] = useState('')
-  const [verifyToken, setVerifyToken] = useState('')
-  const [to, setTo] = useState('')
-  const [testTemplate, setTestTemplate] = useState('hello_world')
-  const [status, setStatus] = useState('')
-  const [clipboardError, setClipboardError] = useState<unknown>()
-  const save = usePlatformWrite<Config>()
-  const test = usePlatformWrite()
-  const reminders = usePlatformWrite<{ queued: number }>()
-  const hook = new URL(config.webhook_path, window.location.origin).href
-  const set = <K extends keyof Config>(key: K, value: Config[K]) => setConfig(current => ({ ...current, [key]: value }))
-
-  return <div className="platform-whatsapp stack">
-    <div className="platform-card-heading"><div><h2>WhatsApp Cloud API</h2><p>Connect this pharmacy’s Meta account and manage automated messages.</p></div>
-      <Badge value={connected ? 'Connection enabled' : 'Connection off'} tone={connected ? 'green' : 'gray'} />
+export function Inbox({ profile }: { profile: Profile }) {
+  const [q, search] = useState('')
+  const [filter, setFilter] = useState('open')
+  const [offset, setOffset] = useState(0)
+  const [id, select] = useState('')
+  const list = useApi<Page<Thread> & { staff: Agent[] }>(pathWith(root, { q, status: filter, offset }), 0, 4000)
+  const active = list.data?.items.find(row => row.id === id)
+  return <div className="stack"><PageTitle title="WhatsApp inbox" description={profile.tenant.name + ' · Shared customer service'} />
+    {!profile.whatsapp_enabled && <p className="notice">The platform sender is offline. Contact the Super Admin.</p>}
+    <ErrorLine error={list.error} />
+    <div className="wa-inbox">
+      <section className="panel stack"><SearchBox value={q} onChange={v => { search(v); setOffset(0) }} placeholder="Search name or phone" />
+        <div className="flex flex-wrap gap-1">{['open', 'mine', 'closed', 'all'].map(v => <Button key={v} variant={filter === v ? 'primary' : 'quiet'} onClick={() => { setFilter(v); setOffset(0) }}>{label(v)}</Button>)}</div>
+        {list.isPending && <Loading />}
+        {list.data?.items.length === 0 && <Empty>No matching conversations.</Empty>}
+        <div className="wa-list">{list.data?.items.map(row => <button key={row.id} onClick={() => select(row.id)} aria-pressed={row.id === id}>
+          <div className="flex items-center justify-between"><strong>{row.name}</strong><small>{row.status}</small></div>
+          <span>{row.phone}</span><span className="block truncate text-sm text-muted">{row.preview}</span><small>{localDate(row.last_in)} · {list.data.staff.find(s => s.id === row.assigned_to)?.name ?? 'Unassigned'}</small>
+        </button>)}</div><Pagination page={list.data} offset={offset} onChange={setOffset} />
+      </section>
+      {active ? <Conversation key={active.id} row={active} profile={profile} staff={list.data!.staff} /> :
+        <section className="panel grid place-items-center"><div className="stack items-center text-center p-8"><MessageCircle size={36} className="text-brand-hover" /><h2>Select a conversation</h2><p className="text-muted">Only customers linked to this pharmacy appear here.</p></div></section>}
     </div>
-    <div className="platform-webhook">
-      <div className="platform-webhook-info"><Field label="Webhook URL"><Input readOnly value={hook} onFocus={event => event.currentTarget.select()} /></Field>
-        <p className="platform-field-hint">Use this URL when setting up the webhook in your Meta app.</p></div>
-      <Button onClick={() => {
-        setClipboardError(null)
-        void (async () => { await navigator.clipboard.writeText(hook); setStatus('Webhook URL copied.') })().catch(setClipboardError)
-      }}><Copy size={16} aria-hidden /> Copy URL</Button>
+  </div>
+}
+
+function Conversation({ row, profile, staff }: { row: Thread; profile: Profile; staff: Agent[] }) {
+  const [offset, setOffset] = useState(0)
+  const [body, write] = useState('')
+  const [template, choose] = useState('')
+  const [scheduled, schedule] = useState('')
+  const [key, setKey] = useState(() => crypto.randomUUID())
+  const path = root + '/' + row.id
+  const info = useApi<Detail>(pathWith(path, { offset }), 0, 3000)
+  const action = useWrite()
+  const data = info.data
+  const mine = row.assigned_to === profile.user.id
+  const manage = !row.assigned_to || mine || profile.user.role === 'owner_admin'
+  const patch = (actionName: string, staff_id?: string) => action.mutate({ path, method: 'PATCH', body: { action: actionName, staff_id } })
+  return <section className="panel stack">
+    <div className="flex flex-wrap gap-3 items-center"><div className="grow">
+      <Link className="text-link font-semibold" to={'/' + profile.tenant.pharmcode + '/customers?id=' + row.customer_id}>{row.name}</Link>
+      <p>{row.phone} · {row.pharmacy}</p><small className="text-muted break-all">ID {row.person_id}</small>
     </div>
-    <form className="stack" onSubmit={event => {
-      event.preventDefault()
-      setStatus('')
-      const { has_access_token, has_verify_token, webhook_path, ...fields } = config
-      save.mutate({ path: settingsPath, method: 'PUT', body: {
-        ...fields, access_token: accessToken || undefined, verify_token: verifyToken || undefined,
-      } }, { onSuccess: saved => { setConfig(saved); setConnected(saved.is_enabled); setAccessToken(''); setVerifyToken(''); setStatus('WhatsApp settings saved.') } })
+      <Badge tone={data?.window_open ? 'green' : 'gray'} value={data?.window_open ? '24-hour window open' : 'Template required'} />
+    </div>
+    <div className="flex gap-2 flex-wrap items-center">
+      <select aria-label="Assign conversation" className="input max-w-56" value={row.assigned_to ?? ''} disabled={!manage || action.isPending} onChange={e => patch('assign', e.target.value)}>
+        <option value="" disabled>Assign staff</option>{staff.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
+      {!row.assigned_to && <Button onClick={() => patch('assign')}>Assign to me</Button>}
+      {manage && <Button onClick={() => patch(row.status === 'open' ? 'close' : 'reopen')}>{row.status === 'open' ? 'Close' : 'Reopen'}</Button>}
+    </div>
+    <ErrorLine error={info.error ?? action.error} />
+    <div className="wa-stream" aria-label="Conversation history">{data?.items.map(m => <div key={m.id} className={'wa-bubble wa-' + m.direction}>
+      <p>{m.body}</p><small>{localDate(m.at)} · {m.category} · {m.status} {m.status === 'read' && <CheckCheck size={14} className="inline" />}
+        {m.direction === 'out' && (m.actual != null ? ' · ₹' + m.actual + ' reconciled' : m.estimate != null ? ' · ₹' + m.estimate + ' estimated' : ' · Cost pending')}
+        {m.status === 'queued' && ' · ' + localDate(m.due_at)}
+        {m.decision && m.decision !== 'allow' && ' · ' + label(m.decision)}</small>
+    </div>)}</div>
+    <Pagination page={data} offset={offset} onChange={setOffset} />
+    {mine && row.status === 'open' && data && <form className="stack" onSubmit={e => {
+      e.preventDefault()
+      action.mutate({ path, body: { request_id: key, text: data.redirect || (template ? '' : body), template_id: data.redirect ? null : template || null,
+        scheduled: !data.redirect && template && scheduled ? new Date(scheduled).toISOString() : null } }, { onSuccess: () => {
+        write(''); choose(''); schedule(''); setKey(crypto.randomUUID()); setOffset(0)
+      } })
     }}>
-      <fieldset className="platform-fieldset"><legend><KeyRound size={16} aria-hidden /> Meta credentials</legend><div className="form-grid">
-        <Field label="Phone Number ID" required><Input inputMode="numeric" required pattern="[0-9]+" value={config.phone_number_id} onChange={event => set('phone_number_id', event.target.value)} /></Field>
-        <Field label="WABA ID" required><Input inputMode="numeric" required pattern="[0-9]+" value={config.waba_id} onChange={event => set('waba_id', event.target.value)} /></Field>
-        <Field label="Access Token"><Input type="password" autoComplete="new-password" required={!config.has_access_token} placeholder={config.has_access_token ? 'Stored · enter to replace' : undefined} value={accessToken} onChange={event => setAccessToken(event.target.value)} /></Field>
-        <Field label="Verify Token"><Input type="password" autoComplete="new-password" minLength={16} required={!config.has_verify_token} placeholder={config.has_verify_token ? 'Stored · enter to replace' : undefined} value={verifyToken} onChange={event => setVerifyToken(event.target.value)} /></Field>
-      </div></fieldset>
-      <fieldset className="platform-fieldset"><legend><MessageCircle size={16} aria-hidden /> Templates & reminders</legend><div className="form-grid">
-        <Field label="Invoice template"><Input value={config.invoice_template ?? ''} onChange={event => set('invoice_template', event.target.value || null)} /></Field>
-        <Field label="Template language"><Input required placeholder="en_US" value={config.template_language} onChange={event => set('template_language', event.target.value)} /></Field>
-        <Field label="Refill reminder template"><Input value={config.refill_template ?? ''} onChange={event => set('refill_template', event.target.value || null)} /></Field>
-        <Field label="Refill interval (days)"><Input type="number" min="1" max="365" required value={config.refill_reminder_days || ''} onChange={event => set('refill_reminder_days', Number(event.target.value))} /></Field>
-        <Field label="Payment due template"><Input value={config.payment_due_template ?? ''} onChange={event => set('payment_due_template', event.target.value || null)} /></Field>
-      </div></fieldset>
-      <div className="platform-toggle-grid">
-        <PlatformSwitch title="Enable WhatsApp" detail="The WhatsApp feature flag must also be enabled." checked={config.is_enabled} onChange={value => set('is_enabled', value)} />
-        <PlatformSwitch title="Auto-send invoices" detail="Send completed invoices to customers who have opted in." checked={config.auto_send_invoice} onChange={value => set('auto_send_invoice', value)} />
-      </div>
-      <ErrorLine error={save.error} />
-      <div className="form-actions"><Button type="submit" variant="primary" disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save WhatsApp settings'}</Button></div>
-    </form>
-    <form className="platform-test-connection stack" onSubmit={event => {
-      event.preventDefault()
-      setStatus('')
-      test.mutate({ path: settingsPath + '/test', body: { to: to.trim(), template: testTemplate, language: config.template_language } }, {
-        onSuccess: () => setStatus('Meta accepted the test message.'),
-      })
-    }}>
-      <div><h3>Test connection</h3><p className="platform-subtle">Save the configuration before sending a test message.</p></div>
-      <div className="form-grid">
-        <Field label="Test recipient"><Input type="tel" required placeholder="+919876543210" value={to} onChange={event => setTo(event.target.value)} /></Field>
-        <Field label="Test message template"><Input required value={testTemplate} onChange={event => setTestTemplate(event.target.value)} /></Field>
-      </div>
-      <ErrorLine error={test.error ?? reminders.error} />
-      <div className="actions"><Button type="submit" disabled={test.isPending || !config.has_access_token}><Send size={16} aria-hidden /> {test.isPending ? 'Sending…' : 'Send test message'}</Button>
-        <Button disabled={reminders.isPending || !connected} onClick={() => {
-          setStatus('')
-          reminders.mutate({ path: settingsPath + '/reminders' }, {
-            onSuccess: result => setStatus(`${result.queued} reminders queued.`),
-          })
-        }}>Queue eligible reminders</Button></div>
-    </form>
-    <ErrorLine error={clipboardError} />
-    {status && <p className="platform-info" role="status"><Check size={17} aria-hidden />{status}</p>}
+      <p className="text-muted text-sm">Administrative support only. Keep medicine, order, payment details and health information in the secure app.</p>
+      {data.redirect ? <div className="notice stack">
+        <p>This question needs a private review. Continue at the pharmacy counter.</p>
+        {data.window_open && <Button type="submit" disabled={action.isPending || !profile.whatsapp_enabled}>{data.redirect}</Button>}
+      </div> : <>
+      {data.window_open && <div className="flex flex-wrap gap-1">{quick.map(text => <Button key={text} onClick={() => { choose(''); write(text) }}>{text}</Button>)}</div>}
+      <select className="input" aria-label="Approved template" value={template} onChange={e => choose(e.target.value)}>
+        <option value="">{data.window_open ? 'Type a service reply' : 'Choose an approved template'}</option>
+        {data.templates.filter(t => t.purpose === 'service').map(t => <option key={t.id} value={t.id}>{t.name} · {t.body}</option>)}
+      </select>
+      {template && <Field label="Schedule locally or leave blank to send now"><Input type="datetime-local" value={scheduled} onChange={e => schedule(e.target.value)} /></Field>}
+      <div className="flex gap-2">{!template && <Input aria-label="Reply" maxLength={500} placeholder="Type a service reply" disabled={!data.window_open} value={body} onChange={e => write(e.target.value)} />}
+        <Button type="submit" variant="primary" disabled={action.isPending || !profile.whatsapp_enabled || !template && (!body.trim() || !data.window_open)}><Send size={16} />{scheduled && template ? 'Schedule' : 'Send'}</Button></div>
+      </>}
+    </form>}
+    <details><summary className="cursor-pointer font-medium">Staff activity</summary>{data?.activity.map((a, i) => <p className="text-sm mt-2" key={i}>{localDate(a.at)} · {staff.find(s => s.id === a.actor)?.name ?? 'Staff'} · {label(a.action.slice(3))}</p>)}</details>
+  </section>
+}
+
+type Options = { receipt: boolean; payment: boolean; payment_due: boolean; service: boolean; daily_limit: number; delay_minutes: number }
+type Contact = { requested: boolean; verified: boolean; consent: boolean; paused: boolean; person_id: string; preferences: Partial<Options> }
+export function ContactSettings({ id }: { id: string }) {
+  const [open, toggle] = useState(false)
+  const path = '/whatsapp/customers/' + id
+  const contact = useApi<Contact>(open ? path : null, 0, 4000)
+  return <><Button onClick={() => toggle(true)}><MessageCircle size={16} /> WhatsApp preferences</Button>
+    {open && <Modal drawer title="Customer communication" onClose={() => toggle(false)}>
+      {contact.data ? <Permissions data={contact.data} path={path} /> : contact.error ? <ErrorLine error={contact.error} /> : <Loading />}
+    </Modal>}</>
+}
+
+function Permissions({ data, path }: { data: Contact; path: string }) {
+  const [form, update] = useState({ consent: data.requested, paused: data.paused, receipt: false, payment: false, payment_due: false, service: false, daily_limit: 2, delay_minutes: 0, ...data.preferences })
+  const [when, setWhen] = useState('')
+  const [purpose, setPurpose] = useState('refill_review')
+  const [kind, setKind] = useState('correction')
+  const save = useWrite()
+  const code = useWrite<{ to: string; command: string; personal_key: string }>()
+  return <div className="stack">
+    <div><Badge value={data.verified ? 'Phone verified' : 'Verification pending'} tone={data.verified ? 'green' : 'gray'} /><p className="text-xs mt-2 break-all">{data.person_id}</p></div>
+    <p className="text-sm text-muted">Record the customer's choices for this pharmacy. Only reviewed administrative notifications may be sent from the platform number.</p>
+    {(['consent', 'paused', 'service', 'receipt', 'payment', 'payment_due'] as const).map(key => <label className="check" key={key}>
+      <input type="checkbox" checked={form[key]} onChange={e => update({ ...form, [key]: e.target.checked })} />
+      {({ consent: 'Customer agrees to WhatsApp support', paused: 'Pause messaging', service: 'Service follow-ups', receipt: 'Receipt notices', payment: 'Payment acknowledgements', payment_due: 'Payment reminders' })[key]}
+    </label>)}
+    <Field label="Daily template limit"><Input type="number" min={1} max={10} value={form.daily_limit} onChange={e => update({ ...form, daily_limit: Number(e.target.value) })} /></Field>
+    <Field label="Event delay in minutes"><Input type="number" min={0} max={1440} value={form.delay_minutes} onChange={e => update({ ...form, delay_minutes: Number(e.target.value) })} /></Field>
+    <Button variant="primary" disabled={save.isPending} onClick={() => save.mutate({ path, method: 'PUT', body: form })}>Save permissions</Button>
+    <ErrorLine error={save.error ?? code.error} />{save.isSuccess && <p className="notice">Saved</p>}
+    <Button disabled={code.isPending || !form.consent} onClick={() => code.mutate({ path: path + '/verify' })}><ShieldCheck size={16} /> Generate private verification code</Button>
+    {code.data && <div className="rounded-lg bg-brand-soft p-3 break-words">
+      <p>Ask the customer to send this command to {code.data.to} within 10 minutes.</p><strong>{code.data.command}</strong>
+      <p>Returning customers append their existing personal key. A different person sharing the phone appends NEW.</p>
+      {code.data.personal_key && <p>First or separate identity only · Give the customer this private key in person and ask them to keep it safe. <strong>{code.data.personal_key}</strong></p>}
+    </div>}
+    <h3>Verified schedule</h3>
+    <select className="input" value={purpose} onChange={e => setPurpose(e.target.value)}><option value="refill_review">Pharmacist review · in-app only</option><option value="payment_due">Payment reminder</option></select>
+    <Input aria-label="Schedule date" type="datetime-local" value={when} onChange={e => setWhen(e.target.value)} />
+    <Button disabled={!when || save.isPending} onClick={() => save.mutate({ path: path + '/reminders', body: { purpose, when: new Date(when).toISOString(), verified_schedule: true } })}>Confirm verified schedule</Button>
+    <h3>Privacy review</h3>
+    <select className="input" value={kind} onChange={e => setKind(e.target.value)}>{['correction', 'duplicate', 'deletion'].map(k => <option key={k} value={k}>{label(k)}</option>)}</select>
+    <Button disabled={save.isPending} onClick={() => save.mutate({ path: path + '/privacy', body: { kind } })}>Request communication record review</Button>
   </div>
 }
 
 export function ShareOnWhatsApp({ saleId }: { saleId: string }) {
   const share = useWrite()
-  return <div className="grid gap-1">
-    <Button variant="primary" disabled={share.isPending} onClick={event => {
-      event.stopPropagation()
-      share.mutate({ path: `/sales/${saleId}/share-whatsapp` })
-    }}><MessageCircle size={17} /> {share.isPending ? 'Sharing…' : 'Share on WhatsApp'}</Button>
-    <ErrorLine error={share.error} />
-    {share.isSuccess && <small role="status" className="text-brand-deep">Accepted by WhatsApp</small>}
-  </div>
+  return <div className="grid gap-1"><Button disabled={share.isPending} onClick={e => { e.stopPropagation(); share.mutate({ path: '/sales/' + saleId + '/share-whatsapp' }) }}>
+    <MessageCircle size={17} /> Queue receipt notice</Button><ErrorLine error={share.error} />
+    {share.isSuccess && <small role="status">Notice queued · no invoice details shared</small>}</div>
 }

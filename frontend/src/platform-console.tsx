@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import {
   ArrowDownRight, ArrowLeft, ArrowRight, ArrowUpRight, Building2, CirclePause, CreditCard, Eye, EyeOff, GitBranch,
@@ -10,7 +10,7 @@ import { Brand } from './auth-screen'
 import { platformLogin, platformLogout, usePlatformApi, usePlatformSession, usePlatformWrite } from './platform-api'
 import { FeatureSwitches, Plans, SubscriptionCard, SupportButton, type Subscription } from './platform-subscriptions'
 import { Badge, Button, Empty, ErrorLine, Field, Input, Loading, Modal, PageTitle, Pagination, Table } from './ui'
-import { WhatsAppSettings } from './whatsapp'
+const CentralWhatsApp = lazy(() => import('./central-whatsapp').then(mod => ({ default: mod.CentralWhatsApp })))
 import './platform-ui.css'
 
 const root = '/super-admin'
@@ -49,6 +49,7 @@ export function PlatformConsole() {
       <Route path="tenants" element={<Registry />} />
       <Route path="tenants/new" element={<AddPharmacy />} />
       <Route path="tenants/:tenantId" element={<PharmacyDetail />} />
+      <Route path="whatsapp" element={<Suspense fallback={<Loading />}><CentralWhatsApp /></Suspense>} />
       <Route path="plans" element={<Plans />} />
       <Route path="*" element={<Navigate replace to={root} />} />
     </Routes>
@@ -95,6 +96,7 @@ function PlatformSignIn() {
 const sections = [
   { title: 'Dashboard', link: root, icon: LayoutDashboard },
   { title: 'Pharmacies', link: root + '/tenants', icon: Store },
+  { title: 'WhatsApp', link: root + '/whatsapp', icon: MessageCircle },
   { title: 'Plans', link: root + '/plans', icon: CreditCard },
 ]
 
@@ -132,7 +134,7 @@ function Dashboard() {
     { label: 'Total pharmacies', value: data.total_pharmacies, detail: 'Includes disabled pharmacies', icon: Store, tone: 'green' },
     { label: 'Total branches', value: data.total_branches, detail: 'Includes inactive branches', icon: GitBranch, tone: 'blue' },
     { label: 'Total users', value: data.total_users, detail: 'Includes inactive users', icon: UsersRound, tone: 'violet' },
-    { label: 'WhatsApp enabled', value: data.whatsapp_enabled_pharmacies, detail: 'Pharmacies with a live connection', icon: MessageCircle, tone: 'mint' },
+    { label: 'WhatsApp enabled', value: data.whatsapp_enabled_pharmacies, detail: 'Pharmacies with inbox access', icon: MessageCircle, tone: 'mint' },
   ]
   const activePercent = data?.total_pharmacies ? Math.round(data.active_pharmacies / data.total_pharmacies * 100) : 0
   return <><PageTitle title="Platform dashboard" description="Monitor your pharmacy network and review recent signups."><AddLink /></PageTitle>
@@ -392,7 +394,7 @@ function PharmacyDetail() {
       </section>
     </>}
     {tab === 'features' && <FeatureForm key={data.id} detail={data} />}
-    {tab === 'whatsapp' && <section className="platform-card platform-configuration"><WhatsAppSettings key={data.id} tenantId={data.id} /></section>}
+    {tab === 'whatsapp' && <section className="platform-card platform-configuration"><h2>Central WhatsApp</h2><p>Enable inbox access under Feature flags. This pharmacy uses the platform sender.</p><Link className="platform-text-link" to={root + '/whatsapp'}>Manage central sender and usage</Link></section>}
     {editingStatus && <StatusDialog key={data.id} pharmacy={data} close={() => setEditingStatus(false)} />}
   </>
 }

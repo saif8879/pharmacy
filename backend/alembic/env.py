@@ -5,6 +5,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from app.models import Base
+import app.wa_models  # noqa: F401
 from app.settings import Settings
 
 

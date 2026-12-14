@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from 'react'
 import { QueryClient, useMutation, useQuery } from '@tanstack/react-query'
 
-export type Role = 'owner_admin' | 'pharmacist' | 'purchase_manager' | 'cashier' | 'accountant'
+export type Role = 'owner_admin' | 'pharmacist' | 'purchase_manager' | 'cashier' | 'accountant' | 'family_member'
 export type Entity = 'item' | 'batch' | 'customer' | 'family_member' | 'supplier' | 'doctor' | 'sale' | 'purchase'
 export type Value = string | number | boolean | string[] | null
 export type Custom = Record<string, Value>

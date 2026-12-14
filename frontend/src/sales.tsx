@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Banknote, Barcode, CreditCard, History, Plus, ReceiptText, Search, Smartphone, Split, Trash2 } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
-import { ApiError, isReadOnly, label, money, pathWith, queryClient, today, useApi, useAuth, useWrite, api, type Custom, type Page, type Profile, type RecordRow, type Row } from './api'
+import { isReadOnly, label, money, pathWith, queryClient, today, useApi, useAuth, useWrite, api, type Custom, type Page, type Profile, type RecordRow, type Row } from './api'
 import { asRow, asText, Badge, Button, DynamicFieldsForm, dynamicColumns, Empty, ErrorLine, Field, Input, Loading, Modal, moneyColumn, PageTitle, Pagination, Table, Tabs, dateColumn, useDefinitions } from './ui'
 import { MasterDrawer } from './directories'
 import { cents, decimal, DocumentReturn, Invoice, type Document } from './documents'
 import { ShareOnWhatsApp } from './whatsapp'
+import { AccountSummary, creditIssue, useAccount } from './customer-accounts'
+
+function phoneKey(value: string) {
+  const digits = value.replace(/\D/g, '')
+  if (!/^\+?[0-9() .-]+$/.test(value.trim()) || digits.length < 8 || digits.length > 15) return ''
+  return /^91[6-9]\d{9}$/.test(digits) ? digits.slice(2) : digits
+}
 
 type Batch = RecordRow & { batch_no: string; expiry_date: string; qty_on_hand: number; sale_rate: number }
 type Medicine = RecordRow & { brand_name: string; generic_name?: string; barcode?: string; total_stock: number }
@@ -13,7 +20,7 @@ type Cart = { item: Medicine; batch: Batch; qty: string; price: string; discount
 type Tender = { mode: string; amount: string; external_ref: string }
 const batchPath = (item: string) => pathWith('/inventory/batches', { item_id: item, limit: 100 })
 const sellable = (batch: Batch) => batch.qty_on_hand > 0 && batch.expiry_date >= today()
-const paymentModes = [{ id: 'cash', title: 'Cash', icon: Banknote }, { id: 'upi', title: 'UPI', icon: Smartphone }, { id: 'card', title: 'Card', icon: CreditCard }, { id: 'split', title: 'Split', icon: Split }]
+const paymentModes = [{ id: 'cash', title: 'Cash', icon: Banknote }, { id: 'upi', title: 'UPI', icon: Smartphone }, { id: 'card', title: 'Card', icon: CreditCard }, { id: 'bank_transfer', title: 'Bank transfer', icon: Banknote }, { id: 'split', title: 'Split', icon: Split }, { id: 'credit', title: 'Credit / Udhaar', icon: ReceiptText }]
 const newTender = (mode: string, amount = ''): Tender => ({ mode, amount, external_ref: '' })
 const payable = (tenders: Tender[]) => tenders.filter(tender => tender.mode !== 'credit').reduce((sum, tender) => sum + cents(tender.amount), 0)
 const tendersBody = (tenders: Tender[]) => tenders.filter(tender => cents(tender.amount) > 0).map(tender => ({ ...tender, external_ref: tender.external_ref || null }))
@@ -30,7 +37,7 @@ function TenderEditor({ total, tenders, setTenders }: { total: number; tenders: 
     <div className="payment-grid">{paymentModes.map(option => <Button key={option.id} className={mode === option.id ? 'selected' : ''} aria-pressed={mode === option.id}
       onClick={() => { setMode(option.id); setTenders(option.id === 'split' ? [newTender('cash'), newTender('upi')] : [newTender(option.id, decimal(total))]) }}><option.icon size={17} />{option.title}</Button>)}</div>
     {tenders.map((tender, index) => <div className="tender-line" key={index}>
-      {mode === 'split' && <Field label={`Mode ${index + 1}`}><select className="input" value={tender.mode} onChange={event => patch(index, { mode: event.target.value })}>{['cash', 'upi', 'card', 'credit'].map(value => <option key={value} value={value}>{label(value)}</option>)}</select></Field>}
+      {mode === 'split' && <Field label={`Mode ${index + 1}`}><select className="input" value={tender.mode} onChange={event => patch(index, { mode: event.target.value })}>{['cash', 'upi', 'card', 'bank_transfer', 'credit'].map(value => <option key={value} value={value}>{label(value)}</option>)}</select></Field>}
       <Field label="Amount"><Input type="number" min="0" step="0.01" value={tender.amount} onChange={event => patch(index, { amount: event.target.value })} /></Field>
       {tender.mode !== 'cash' && tender.mode !== 'credit' && <Field label="Reference"><Input value={tender.external_ref} onChange={event => patch(index, { external_ref: event.target.value })} /></Field>}
       {mode === 'split' && <Button aria-label={`Remove tender ${index + 1}`} variant="quiet" onClick={() => setTenders(tenders.filter((_, i) => i !== index))}><Trash2 size={16} /></Button>}
@@ -125,8 +132,15 @@ function Pos({ active, onInvoice }: { active: boolean; onInvoice: (sale: Documen
   const [error, setError] = useState<unknown>()
   const [notice, setNotice] = useState('')
   const query = useApi<{ items: Medicine[] }>(active && search.trim() ? pathWith('/search/medicines', { q: search.trim() }) : null, 0)
-  const customers = useApi<Page<RecordRow>>(active ? pathWith('/customers', { q: customerQ, limit: 30 }) : null)
+  const customers = useApi<Page<RecordRow>>(active ? pathWith('/customers', { q: customerQ, limit: 30 }) : null, 0)
   const selectedCustomer = useApi<RecordRow>(customer ? `/customers/${customer}` : null)
+  const account = useAccount(active ? customer : '')
+  useEffect(() => {
+    const digits = phoneKey(customerQ)
+    if (!digits || customers.isFetching || customers.error || !customers.data || customers.data.total > customers.data.items.length) return
+    const exact = customers.data.items.filter(row => phoneKey(asText(row.phone)) === digits)
+    if (!customer && exact.length === 1) { setCustomer(exact[0].id); setFamily('') }
+  }, [customerQ, customer, customers.data, customers.error, customers.isFetching])
   const families = useApi<Row[]>(customer ? `/customers/${customer}/family-members` : null)
   const fields = useDefinitions('sale')
   const write = useWrite<Document>()
@@ -172,7 +186,11 @@ function Pos({ active, onInvoice }: { active: boolean; onInvoice: (sale: Documen
       } catch (failure) { setError(failure) }
     } else if (event.key === 'Escape') setSearch('')
   }
+  const newDue = Math.max(0, totals.total - paid)
+  const unresolved = !!customerQ.trim() && !customer
+  const blocked = !!customer && (!account.data || !!account.error || !!creditIssue(account.data, newDue))
   function submit(status: 'held' | 'completed') {
+    if (write.isPending || unresolved || status === 'completed' && blocked) return
     setError(undefined)
     setNotice('')
     if (!cart.length) return
@@ -203,14 +221,16 @@ function Pos({ active, onInvoice }: { active: boolean; onInvoice: (sale: Documen
             <span><strong>{hit.brand_name}</strong><small>{hit.generic_name} {hit.barcode}</small></span><Badge value={`${hit.total_stock} in stock`} tone={hit.total_stock ? 'green' : 'red'} />
           </button>)}</div>}
       </div>
-      <div className="pos-customer"><Field label="Customer / patient"><Input placeholder="Find by name or phone" value={customerQ} onChange={event => setCustomerQ(event.target.value)} />
-        <select className="input" aria-label="Customer" value={customer} onChange={event => { setCustomer(event.target.value); setFamily('') }}><option value="">Walk-in customer</option>
+      <div className="pos-customer"><Field label="Customer / patient"><Input placeholder="Find by name or phone" disabled={write.isPending} value={customerQ} onChange={event => { setCustomerQ(event.target.value); setCustomer(''); setFamily(''); write.reset() }} />
+        <select className="input" aria-label="Customer" disabled={write.isPending} value={customer} onChange={event => { setCustomer(event.target.value); if (!event.target.value) setCustomerQ(''); setFamily(''); write.reset() }}><option value="">{unresolved ? 'Select customer' : 'Walk-in customer'}</option>
           {selectedCustomer.data && !customers.data?.items.some(row => row.id === customer) && <option value={customer}>{asText(selectedCustomer.data.name)}</option>}
           {customers.data?.items.map(row => <option key={row.id} value={row.id}>{asText(row.name)} · {asText(row.phone)}</option>)}
         </select></Field><Button aria-label="Add customer" onClick={() => setDrawer('customer')}><Plus size={17} /></Button></div>
       {customer && <div className="pos-customer"><Field label="Family member"><select className="input" value={family} onChange={event => setFamily(event.target.value)}><option value="">Customer themself</option>{families.data?.map(row => <option key={asText(row.id)} value={asText(row.id)}>{asText(row.name)}</option>)}</select></Field><Button aria-label="Add family member" onClick={() => setDrawer('family_member')}><Plus size={17} /></Button></div>}
     </section>
-    <ErrorLine error={error ?? write.error ?? customers.error ?? families.error} />{notice && <p role="status" className="notice">{notice}</p>}
+    {unresolved && <p className="notice">{customers.isFetching ? 'Finding customer…' : 'Select a customer or clear the search for a walk-in sale.'}</p>}
+    {customer && account.data && <AccountSummary account={account.data} family={!!family} extra={newDue} />}
+    <ErrorLine error={error ?? write.error ?? account.error ?? customers.error ?? families.error} />{notice && <p role="status" className="notice">{notice}</p>}
     <div className="pos-layout">
       <section className="panel stack"><div className="section-heading"><h2>Current bill</h2><Badge value={`${cart.length} lines`} /></div>
         {!cart.length ? <Empty>Search or scan a medicine to add it to the bill.</Empty> : <div className="table-wrap" onKeyDown={event => {
@@ -223,8 +243,8 @@ function Pos({ active, onInvoice }: { active: boolean; onInvoice: (sale: Documen
       <aside className="panel stack bill-summary"><h2>Bill summary</h2><Totals {...totals} paid={paid} />
         <TenderEditor total={totals.total} tenders={tenders} setTenders={setTenders} />
         {paid < totals.total && !customer && <small className="text-muted">Select a customer to leave a balance due.</small>}
-        <Button variant="primary" type="submit" className="w-full" disabled={!cart.length || write.isPending || excess || !fields.isSuccess}><ReceiptText size={17} />Complete sale</Button>
-        <Button className="w-full" disabled={!cart.length || write.isPending || !fields.isSuccess} onClick={() => submit('held')}>Hold bill</Button>
+        <Button variant="primary" type="submit" className="w-full" disabled={!cart.length || unresolved || blocked || write.isPending || excess || !fields.isSuccess}><ReceiptText size={17} />Complete sale</Button>
+        <Button className="w-full" disabled={!cart.length || unresolved || write.isPending || !fields.isSuccess} onClick={() => submit('held')}>Hold bill</Button>
       </aside>
     </div>
     {drawer && <MasterDrawer entity={drawer} customerId={customer} onClose={() => setDrawer(undefined)} onSaved={row => {
@@ -254,13 +274,19 @@ function Resume({ sale, onClose, onInvoice }: { sale: Document; onClose: () => v
   const [tenders, setTenders] = useState<Tender[]>([])
   const write = useWrite<Document>()
   const total = cents(sale.grand_total)
-  return <Modal drawer title="Resume held bill" onClose={onClose}><form className="stack" onSubmit={event => {
-    event.preventDefault()
+  const account = useAccount(asText(sale.customer_id))
+  const extra = Math.max(0, total - payable(tenders))
+  const blocked = !!sale.customer_id && (!account.data || !!account.error || !!creditIssue(account.data, extra))
+  function complete() {
+    if (blocked || write.isPending) return
     write.mutate({ path: `/sales/${sale.id}/resume`, body: { payments: tendersBody(tenders) } }, { onSuccess: result => { onClose(); onInvoice(result) } })
-  }}>
+  }
+  return <Modal drawer title="Resume held bill" onClose={onClose}><form className="stack" onSubmit={event => { event.preventDefault(); complete() }}>
+    {account.data && <AccountSummary account={account.data} family={!!sale.family_member_id} extra={extra} />}
+    <ErrorLine error={account.error} />
     <Table rows={sale.lines} columns={[{ key: 'brand_name', label: 'Medicine' }, { key: 'batch_no' }, { key: 'qty' }, moneyColumn('line_total', 'Total')]} />
     <Totals total={total} paid={payable(tenders)} subtotal={cents(sale.subtotal)} discount={cents(sale.discount_total)} tax={cents(sale.tax_total)} />
     <TenderEditor total={total} tenders={tenders} setTenders={setTenders} /><ErrorLine error={write.error} />
-    <div className="form-actions"><Button onClick={onClose}>Cancel</Button><Button type="submit" variant="primary" disabled={write.isPending || payable(tenders) > total || payable(tenders) < total && !sale.customer_id}>Complete sale</Button></div>
+    <div className="form-actions"><Button onClick={onClose}>Cancel</Button><Button type="submit" variant="primary" disabled={blocked || write.isPending || payable(tenders) > total || payable(tenders) < total && !sale.customer_id}>Complete sale</Button></div>
   </form></Modal>
 }

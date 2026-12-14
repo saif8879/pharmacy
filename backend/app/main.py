@@ -15,9 +15,12 @@ from app.admin import router as admin_router
 from app.auth import router as auth_router
 from app.barcode_labels import router as barcode_labels_router
 from app.custom_fields import router as custom_fields_router
+from app.customer_accounts import router as accounts_router
 from app.dashboard import router as dashboard_router
 from app.exports import router as exports_router
 from app.finance import router as finance_router
+from app.family import router as family_router
+from app.family_reports import router as family_reports_router
 from app.imports import router as imports_router
 from app.inventory import router as inventory_router
 from app.masters import router as masters_router
@@ -32,7 +35,8 @@ from app.sales import router as sales_router
 from app.search import TypesenseClient
 from app.search_routes import router as search_router
 from app.settings import Settings
-from app.whatsapp import router as whatsapp_router
+from app.wa_inbox import router as inbox_router
+from app.whatsapp import counter_router, router as whatsapp_router
 from app.whatsapp_client import GRAPH_URL
 from app.whatsapp_delivery import router as whatsapp_delivery_router
 from app.whatsapp_settings import router as whatsapp_settings_router
@@ -102,6 +106,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(admin_router)
     app.include_router(platform_admin_router)
     app.include_router(custom_fields_router)
+    app.include_router(accounts_router)
     app.include_router(masters_router)
     app.include_router(search_router)
     app.include_router(purchases_router)
@@ -112,9 +117,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(notifications_router)
     app.include_router(sales_router)
     app.include_router(finance_router)
+    app.include_router(family_router)
+    app.include_router(family_reports_router)
     app.include_router(dashboard_router)
     app.include_router(reports_router)
     app.include_router(exports_router)
+    app.include_router(inbox_router)
+    app.include_router(counter_router)
     app.include_router(whatsapp_router)
     app.include_router(whatsapp_settings_router)
     app.include_router(legacy_whatsapp_settings_router)

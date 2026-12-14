@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Annotated, Literal
 from uuid import UUID, uuid4
 
@@ -6,11 +6,11 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from sqlalchemy import BigInteger, cast, func
 
 from app.custom_fields import validate_custom_fields
+from app.checkout_alerts import check_checkout
 from app.dependencies import Repository, TenantContext, require_roles
 from app.masters import PageLimit, PageOffset, master_data, master_or_404
 from app.models import Branch, Customer, CustomerFamilyMember, Doctor, Item, ItemBatch, Sale, SaleItem, Tenant
 from app.transaction_schemas import ResumeSale, ReturnInput, SaleCreate, SaleTender
-from app.whatsapp_queue import queue_completed_invoice
 from app.transactions import (
     ZERO, after_commit, branch_document, branch_id_for, change_stock, commit, date_range,
     document_detail, ledger, lock_batches, lock_branch, money, page, payment_total, prorate,
@@ -53,6 +53,18 @@ async def build_lines(repo, sale, inputs, batches):
     ))}
     lines = []
     for entry in inputs:
+        if entry.batch_id is None:
+            taxable = money(entry.qty * entry.unit_price) - entry.discount_amount
+            if taxable < 0:
+                raise HTTPException(400, "Service discount exceeds subtotal")
+            tax = money(taxable * entry.tax_rate / 100)
+            line = SaleItem(id=uuid4(), sale_id=sale.id, service_name=entry.service_name, qty=entry.qty,
+                            unit_price=entry.unit_price, unit_cost=entry.unit_cost, returned_qty=0,
+                            discount_amount=entry.discount_amount, tax_rate=entry.tax_rate,
+                            tax_amount=tax, line_total=money(taxable + tax))
+            repo.add(line)
+            lines.append(line)
+            continue
         batch = batches[entry.batch_id]
         item = items.get(batch.item_id)
         if item is None:
@@ -80,7 +92,7 @@ async def build_lines(repo, sale, inputs, batches):
     return lines
 
 
-async def complete_sale(repo, actor, sale, lines, batches, tenders: list[SaleTender]):
+async def complete_sale(repo, request, actor, sale, lines, batches, tenders: list[SaleTender]):
     paid = payment_total(tenders)
     if paid > sale.grand_total:
         raise HTTPException(400, "Payment exceeds sale total")
@@ -95,13 +107,17 @@ async def complete_sale(repo, actor, sale, lines, batches, tenders: list[SaleTen
         Item.id.in_({line.item_id for line in lines}), Item.is_active.is_(True),
     ).with_only_columns(Item.id)))
     today = await repo.session.scalar(func.current_date().select())
-    for line in sorted(lines, key=lambda entry: (entry.batch_id, entry.id)):
+    for line in sorted((line for line in lines if line.batch_id), key=lambda entry: (entry.batch_id, entry.id)):
         batch = batches[line.batch_id]
         if batch.item_id != line.item_id or batch.expiry_date < today or line.item_id not in items:
             raise HTTPException(400, "Batch is expired or unavailable for sale")
+        line.unit_cost = batch.purchase_rate
         change_stock(repo, actor, batch, "sale_outward", -line.qty, reference_type="sale", reference_id=sale.id)
 
     sale.invoice_no = await next_invoice(repo, sale.branch_id)
+    await repo.session.flush()
+    sale.completed_at = datetime.now(UTC)
+    await check_checkout(repo, request, actor, sale, due)
     sale.status = "completed"
     sale.paid_amount = paid
     sale.due_amount = due
@@ -119,10 +135,11 @@ async def sale_detail(repo, sale):
         ItemBatch.id.in_(batch_ids), ItemBatch.branch_id == sale.branch_id,
     ))}
     for line in lines:
+        line.pop("unit_cost", None)
         item = items.get(line["item_id"])
         batch = batches.get(line["batch_id"])
         line.update(
-            brand_name=item.brand_name if item else None, hsn_code=item.hsn_code if item else None,
+            brand_name=item.brand_name if item else line["service_name"], hsn_code=item.hsn_code if item else None,
             batch_no=batch.batch_no if batch else None, expiry_date=batch.expiry_date if batch else None,
         )
     tenant = await repo.get(Tenant, repo.tenant_id)
@@ -143,7 +160,7 @@ async def sale_detail(repo, sale):
 async def stage_sale(payload, repo, branch_id, created_by, *, source="pos"):
     await validate_people(repo, payload.customer_id, payload.family_member_id, payload.doctor_id)
     fields = await validate_custom_fields(repo, "sale", payload.custom_fields)
-    ids = {line.batch_id for line in payload.lines}
+    ids = {line.batch_id for line in payload.lines if line.batch_id}
     if payload.status == "completed":
         batches = await lock_batches(repo, branch_id, ids)
     else:
@@ -168,14 +185,13 @@ async def save_sale(payload: SaleCreate, request: Request, actor: TenantContext,
     source = "whatsapp" if actor_type == "whatsapp_agent" else "pos"
     sale, lines, batches = await stage_sale(payload, repo, branch_id, actor.user_id, source=source)
     if payload.status == "completed":
-        await complete_sale(repo, actor, sale, lines, batches, payload.payments)
+        await complete_sale(repo, request, actor, sale, lines, batches, payload.payments)
     await record_transaction(repo, request, actor, sale, entity="sale", action=f"sale.{sale.status}",
                              actor_type=actor_type)
     await commit(repo)
     result = await sale_detail(repo, sale)
     if sale.status == "completed":
         result["warnings"] = await after_commit(request, repo, branch_id, {batch.item_id for batch in batches.values()})
-        await queue_completed_invoice(request, repo, sale, result["warnings"])
     return result
 
 
@@ -202,12 +218,11 @@ async def resume_sale(sale_id: UUID, payload: ResumeSale, request: Request, acto
     sale.custom_fields = await validate_custom_fields(repo, "sale", {}, existing=sale.custom_fields)
     lines = await sale_lines(repo, sale)
     batches = await lock_batches(repo, branch_id, {line.batch_id for line in lines})
-    await complete_sale(repo, actor, sale, lines, batches, payload.payments)
+    await complete_sale(repo, request, actor, sale, lines, batches, payload.payments)
     await record_transaction(repo, request, actor, sale, entity="sale", action="sale.completed", before=before)
     await commit(repo)
     result = await sale_detail(repo, sale)
     result["warnings"] = await after_commit(request, repo, branch_id, {batch.item_id for batch in batches.values()})
-    await queue_completed_invoice(request, repo, sale, result["warnings"])
     return result
 
 
@@ -238,12 +253,14 @@ async def stage_sale_return(
         line = lines.get(line_id)
         if line is None or line.returned_qty + qty > line.qty:
             raise HTTPException(400, "Return quantity exceeds the remaining sale quantity or line is unavailable")
-    batches = await lock_batches(repo, branch_id, {lines[id_].batch_id for id_ in selected})
+    batches = await lock_batches(repo, branch_id, {lines[id_].batch_id for id_ in selected if lines[id_].batch_id})
     reduced = ZERO
     for line_id, qty in selected.items():
         line = lines[line_id]
         reduced += prorate(line.line_total, line.qty, line.returned_qty, qty)
         line.returned_qty += qty
+        if not line.batch_id:
+            continue
         change_stock(repo, actor, batches[line.batch_id], "sale_return", qty, reference_type="sale",
                      reference_id=sale.id, reason=payload.reason)
     net_total = money(sale.paid_amount + sale.due_amount - reduced)
