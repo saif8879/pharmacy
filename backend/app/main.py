@@ -16,6 +16,7 @@ from app.auth import router as auth_router
 from app.barcode_labels import router as barcode_labels_router
 from app.custom_fields import router as custom_fields_router
 from app.customer_accounts import router as accounts_router
+from app.customer_families import router as customer_families_router
 from app.dashboard import router as dashboard_router
 from app.exports import router as exports_router
 from app.finance import router as finance_router
@@ -107,6 +108,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(platform_admin_router)
     app.include_router(custom_fields_router)
     app.include_router(accounts_router)
+    app.include_router(customer_families_router)
     app.include_router(masters_router)
     app.include_router(search_router)
     app.include_router(purchases_router)

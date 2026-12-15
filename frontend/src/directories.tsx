@@ -16,6 +16,7 @@ const specs: Record<'item' | 'customer' | 'family_member' | 'supplier', Spec[]> 
   ],
   customer: [
     { key: 'name', label: 'Full name', required: true }, { key: 'phone', label: 'Phone', required: true },
+    { key: 'family_name', label: 'Family name (when primary)' },
     { key: 'age', label: 'Age', type: 'number' }, { key: 'gender', label: 'Gender' }, { key: 'address', label: 'Address' },
     { key: 'whatsapp_opt_in', label: 'WhatsApp opt-in', type: 'check', default: false },
   ],
@@ -107,11 +108,11 @@ export function Directory({ kind, profile }: { kind: 'customer' | 'supplier'; pr
           </dl>
           {customer ? <>
             {!profile.support_mode && <CustomerAccount key={id} id={id} profile={profile} settle={setSettle} />}
-            <div className="section-heading"><h3 className="grow">Family members</h3>{canEdit && <Button onClick={() => setDrawer({ entity: 'family_member' })}><Plus size={16} /> Add family member</Button>}</div>
+            <div className="section-heading"><h3 className="grow">Dependents on this account</h3>{canEdit && <Button onClick={() => setDrawer({ entity: 'family_member' })}><Plus size={16} /> Add family member</Button>}</div>
             <Table rows={asRows(detail.data.family_members)} columns={[
               { key: 'name' }, { key: 'relation', label: 'Relationship' }, { key: 'phone' }, ...dynamicColumns(familyDefs.data),
               ...(canEdit ? [{ key: 'edit', label: '', render: (row: Row) => <Button aria-label={`Edit ${row.name}`} onClick={() => setDrawer({ entity: 'family_member', row })}><Pencil size={15} /></Button> }] : []),
-            ]} empty="No family members added." />
+            ]} empty="No dependents on this account." />
             {can(profile.user.role, roles.sales) && <><h3>Sales history</h3><ErrorLine error={history.error} /><Table rows={history.data?.items} columns={[
               { key: 'invoice_no', render: row => <Link className="text-link" to={`/${profile.tenant.pharmcode}/sales?view=history&id=${row.id}`}>{asText(row.invoice_no)} <ArrowUpRight size={13} /></Link> },
               dateColumn('created_at', 'Date'), moneyColumn('grand_total', 'Total'),

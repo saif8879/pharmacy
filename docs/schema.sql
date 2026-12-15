@@ -468,6 +468,15 @@ CREATE INDEX idx_notifications_active ON notifications (tenant_id, branch_id, up
 
 -- Central messaging
 ALTER TABLE customers ADD CONSTRAINT uq_customer_network_ref UNIQUE (tenant_id, id);
+-- Registered accounts remain invoice owners. A null pointer denotes a primary or independent account.
+ALTER TABLE customers
+    ADD COLUMN family_name varchar(255),
+    ADD COLUMN family_primary_id uuid,
+    ADD COLUMN family_version integer NOT NULL DEFAULT 0,
+    ADD CONSTRAINT fk_customer_primary FOREIGN KEY (tenant_id, family_primary_id)
+        REFERENCES customers (tenant_id, id),
+    ADD CONSTRAINT ck_customer_not_self CHECK (family_primary_id <> id);
+CREATE INDEX ix_customer_family_primary ON customers (tenant_id, family_primary_id);
 
 CREATE INDEX ix_customer_phone_digits ON customers (tenant_id, regexp_replace(phone, '[^0-9]', '', 'g'));
 

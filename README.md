@@ -86,6 +86,30 @@ sales, expenses, customer follow-ups and financial reports. Each business
 uses an existing branch ledger. See the [family business guide](docs/FAMILY_BUSINESS.md)
 for role permissions, calculation rules and deployment.
 
+## Linking registered customers to a family
+
+Apply Alembic revision `0011_customer_families` with `alembic upgrade head` before
+starting the updated API. Existing customers remain independent until linked.
+The migration leaves sales, payments, ledger entries and dependents untouched.
+
+1. In **Customers**, open the profile that should join a family. An owner admin
+   selects **Move to Existing Family**. Search by family name, primary name,
+   phone or customer ID. A standalone customer can become the primary. Set a
+   family name in the primary's profile or use the default based on their name.
+2. Review the destination roster, the moving account's dependents, purchases
+   and dues. Check any matching names, phones or transaction references against
+   the original records. Confirming keeps both profiles and all original invoices.
+   If the account changes during review, refresh and verify the updated figures.
+3. Use **Show history for** to inspect a patient, a billing account or the whole
+   family. **Reports → Family sales** groups posted invoices by current primary,
+   even for earlier periods. Net purchases equal paid plus outstanding after
+   returns. Fully returned invoices remain visible with zero net value. The
+   report excludes walk-ins and honours branch and invoice date filters.
+4. To change membership, open a linked customer's profile and choose **Unlink**
+   or **Move to Existing Family**. Reassign linked accounts before moving their
+   primary. Dependents follow their billing profile. In **Settings → Audit logs**,
+   filter by `customer.family_link`, `customer.family_move` or `customer.family_unlink`.
+
 ## Customer accounts, credit and WhatsApp alerts
 
 Use **Settings → Credit & alerts** as an owner. A single pharmacy account
@@ -100,8 +124,10 @@ the balance, and fully paid sales remain possible.
 Owners and pharmacists can record conditions in the customer profile. At Sales,
 select the customer or enter a complete mobile number and confirm the displayed
 name. Cashiers see a review flag. Clinical and credit review notices stay in
-the authorized branch workspace. A family purchase keeps the balance with the
-primary account. Owners and accountants can collect outstanding invoices at
+the authorized branch workspace. A dependent's bill belongs to the selected
+customer. Use **Switch billing account** at POS to bill another registered
+family member. Credit limits, collections, care records and messaging consent
+stay individual. Owners and accountants can collect outstanding invoices at
 their issuing branch, oldest first. Account totals refresh every 2.5 seconds
 while visible. Checkout rechecks the limits under database locks.
 

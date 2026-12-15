@@ -1,9 +1,12 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { AlertTriangle, Pencil } from 'lucide-react'
-import { isReadOnly, localDate, money, useApi, useWrite, type Page, type Profile, type Row } from './api'
+import { isReadOnly, localDate, money, pathWith, useApi, useWrite, type Page, type Profile, type Row } from './api'
+import type { Summary } from './customer-families'
 import { Badge, Button, ErrorLine, Field, Input, Loading, Modal, Pagination } from './ui'
 import { ContactSettings } from './whatsapp'
 import { cents } from './documents'
+
+const FamilyPanel = lazy(() => import('./customer-families'))
 
 type Care = { version: number; conditions: string; medical_consent: boolean; credit_consent: boolean }
 type Account = {
@@ -15,6 +18,7 @@ type Policy = {
   credit_limit: string | null; max_days: number | null
 }
 type Activity = Row & {
+  customer: string; patient: string; family_member_id: string | null; net_total: number
   id: string; branch: string; date: string; invoice: string; status: string; total: string; paid: string; due: string
   items: { name: string; qty: number; returned: number }[]
   payments: { date: string; amount: string; direction: string; mode: string }[]
@@ -74,7 +78,13 @@ export function CustomerAccount({ id, profile, settle }: { id: string; profile: 
   const account = useAccount(id)
   const [editing, setEditing] = useState(false)
   const [offset, setOffset] = useState(0)
-  const history = useApi<Page<Activity>>(`/customers/${id}/activity?offset=${offset}`, 0, 5000)
+  const [view, setView] = useState('individual')
+  const family = useApi<Summary>(`/customers/${id}/family`, 0, 5000)
+  const history = useApi<Page<Activity>>(pathWith(`/customers/${id}/activity`, {
+    offset, scope: view === 'individual' ? 'individual' : 'family',
+    patient_id: ['individual', 'family'].includes(view) ? undefined : view,
+  }), 0, 5000)
+  function changeView(next: string) { setView(next); setOffset(0) }
   const data = account.data
   if (!data) return account.error ? <ErrorLine error={account.error} /> : <Loading />
   const finance = ['owner_admin', 'accountant'].includes(profile.user.role)
@@ -87,13 +97,24 @@ export function CustomerAccount({ id, profile, settle }: { id: string; profile: 
       {finance && cents(data.branch_due) > 0 && <Button variant="primary" onClick={() => settle(Number(data.branch_due))}>Collect payment · This branch</Button>}
     </div>}
     {editing && data.care && <CareEditor initial={data.care} id={id} close={() => setEditing(false)} />}
+    <ErrorLine error={family.error} />
+    {family.data && <Suspense fallback={<Loading />}><FamilyPanel id={id} profile={profile} group={family.data} reset={() => changeView('individual')} /></Suspense>}
     <div className="section-heading"><h3>Purchases & payments</h3><Badge value="All branches" /></div>
+    {family.data && <Field label="Show history for"><select className="input" value={view} onChange={e => changeView(e.target.value)}>
+      <option value="individual">This account including dependents</option>
+      <option value="family">Whole family</option>
+      {family.data.members.map(member => <optgroup key={member.id} label={member.name + ' · ' + member.phone}>
+        <option value={member.id}>{member.name} only</option>
+        {member.dependents.map(person => <option key={person.id} value={person.id}>{person.name} · {person.relation || 'Dependent'}</option>)}
+      </optgroup>)}
+    </select></Field>}
     {history.isPending && <Loading />}
     {!history.data?.total && history.isSuccess && <p className="text-sm text-muted">No completed purchases.</p>}
     {history.data?.items.map(row => <details key={row.id} className="account-entry">
       <summary><strong>{row.branch} · {row.invoice}</strong>
+        <span className="block">{row.patient}{row.family_member_id && ' · Billed to ' + row.customer}</span>
         <span className="block text-muted">{localDate(row.date)} · {row.status.replaceAll('_', ' ')}</span>
-        <span>Bill {money(row.total)} · Net paid {money(row.paid)} · </span>
+        <span>Bill {money(row.total)} · {Number(row.total) !== Number(row.net_total) && 'After returns ' + money(row.net_total) + ' · '}Net paid {money(row.paid)} · </span>
         <strong className={cents(row.due) ? 'text-danger' : 'text-brand-deep'}>{cents(row.due) ? 'Due ' + money(row.due) : 'Settled'}</strong>
       </summary>
       {row.items.map((line, i) => <p key={i}>{line.name} × {line.qty}{line.returned > 0 && ' · Returned ' + line.returned}</p>)}

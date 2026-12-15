@@ -15,7 +15,7 @@ from app.transactions import branch_id_for
 router = APIRouter(prefix="/api/v1", tags=["reports"])
 ReportName = Literal[
     "daily-sales", "item-sales", "purchases", "low-stock", "near-expiry", "supplier-outstanding",
-    "daily-collections", "margin-summary",
+    "daily-collections", "margin-summary", "family-sales",
 ]
 DayWindow = Annotated[int, Query(ge=0, le=3650)]
 
@@ -92,6 +92,8 @@ async def run_report(
     from_date: date | None = None, to_date: date | None = None, branch_id: UUID | None = None,
     format: Literal["json", "csv"] = "json", days: DayWindow = 90,
 ):
+    if report == "family-sales" and context.support_mode:
+        raise HTTPException(403, "Customer account access is unavailable in support mode")
     scope = await reporting_scope(repo, context, branch_id, from_date, to_date,
                                   purchase_report=report in PURCHASE_REPORTS)
     query = REPORTS[report](scope, days)

@@ -6,7 +6,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from fastapi import HTTPException
 from sqlalchemy import Date, and_, case, cast, func, select, true
 
-from app.models import AuditLog, Branch, Item, ItemBatch, LedgerEntry, Payment, Purchase, Sale, SaleItem, Supplier, Tenant
+from app.models import AuditLog, Branch, Customer, Item, ItemBatch, LedgerEntry, Payment, Purchase, Sale, SaleItem, Supplier, Tenant
 from app.repository import TenantRepository
 
 SALE_STATES = ("completed", "partially_returned", "returned")
@@ -83,6 +83,31 @@ def daily_sales(scope, days):
         day.label("date"), func.count().label("invoice_count"),
         *(func.sum(getattr(Sale, name)).label(name) for name in amounts),
     ).group_by(day).order_by(day)
+
+
+def family_id():
+    return func.coalesce(Customer.family_primary_id, Customer.id)
+
+
+def family_label():
+    return func.coalesce(Customer.family_name, Customer.name + " family")
+
+
+def family_sales(scope, days):
+    # Resolve each invoice to one current primary, regardless of lines, tenders or dependents.
+    profiles = scope.repo.select(Customer).with_only_columns(Customer.id, family_id().label("primary_id")).subquery()
+    roots = scope.repo.select(Customer).with_only_columns(
+        Customer.id, Customer.name, family_label().label("family"),
+    ).subquery()
+    sales, _ = scope.sales()
+    return sales.join(profiles, profiles.c.id == Sale.customer_id).join(
+        roots, roots.c.id == profiles.c.primary_id,
+    ).with_only_columns(
+        roots.c.id.label("primary_customer_id"), roots.c.family, roots.c.name.label("primary_customer"),
+        func.sum(Sale.paid_amount + Sale.due_amount).label("total_purchases"),
+        func.sum(Sale.paid_amount).label("paid_amount"), func.sum(Sale.due_amount).label("due_amount"),
+        func.count().label("invoice_count"),
+    ).group_by(roots.c.id, roots.c.family, roots.c.name).order_by(roots.c.family, roots.c.id)
 
 
 def sold_lines(scope):
@@ -211,6 +236,7 @@ def margin_summary(scope, days):
 
 
 REPORTS = {
+    "family-sales": family_sales,
     "daily-sales": daily_sales, "item-sales": item_sales, "purchases": purchases, "low-stock": low_stock,
     "near-expiry": near_expiry, "supplier-outstanding": supplier_outstanding,
     "daily-collections": daily_collections, "margin-summary": margin_summary,

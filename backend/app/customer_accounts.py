@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -9,8 +9,8 @@ from sqlalchemy import func
 from app.audit import record_audit_log
 from app.dependencies import Owner, Repository, TenantContext, require_roles
 from app.masters import PageLimit, PageOffset, master_or_404
-from app.models import Branch, CreditPolicy, Customer, CustomerCare, Item, Payment, Sale, SaleItem
-from app.report_data import SALE_STATES, tenant_zone
+from app.models import Branch, CreditPolicy, Customer, CustomerCare, CustomerFamilyMember, Item, Payment, Sale, SaleItem
+from app.report_data import SALE_STATES, family_id, tenant_zone
 from app.schemas import Input
 from app.transaction_schemas import Money
 from app.transactions import ZERO, commit, lock_branch
@@ -124,23 +124,42 @@ async def customer_account(customer_id: UUID, actor: Reader, repo: Repository, r
 
 @router.get("/customers/{customer_id}/activity")
 async def activity(customer_id: UUID, actor: Reader, repo: Repository, response: Response,
-                   limit: PageLimit = 10, offset: PageOffset = 0):
+                   limit: PageLimit = 10, offset: PageOffset = 0,
+                   scope: Literal["individual", "family"] = "individual", patient_id: UUID | None = None):
     private(actor, response)
-    await master_or_404(repo, Customer, customer_id)
+    customer = await master_or_404(repo, Customer, customer_id)
     query = customer_sales(repo, customer_id)
+    if scope == "family":
+        accounts = repo.select(Customer).where(
+            family_id() == (customer.family_primary_id or customer.id),
+        ).with_only_columns(Customer.id)
+        query = repo.select(Sale).where(Sale.customer_id.in_(accounts), Sale.status.in_(SALE_STATES))
+    if patient_id:
+        query = query.where(func.coalesce(Sale.family_member_id, Sale.customer_id) == patient_id)
     total = await repo.session.scalar(query.with_only_columns(func.count()))
     sales = await repo.session.scalars(query.order_by(
         func.coalesce(Sale.completed_at, Sale.created_at).desc(), Sale.id.desc(),
     ).limit(limit).offset(offset))
     records = {s.id: {"id": s.id, "branch_id": s.branch_id, "invoice": s.invoice_no,
+                      "customer_id": s.customer_id, "family_member_id": s.family_member_id,
+                      "net_total": s.paid_amount + s.due_amount,
                       "date": s.completed_at or s.created_at, "total": s.grand_total, "status": s.status,
                       "paid": s.paid_amount, "due": s.due_amount, "payments": [], "items": []} for s in sales}
     if records:
         branches = await repo.session.scalars(repo.select(Branch).where(
             Branch.id.in_({r["branch_id"] for r in records.values()})))
         names = {b.id: b.name for b in branches}
+        customers = await repo.session.scalars(repo.select(Customer).where(
+            Customer.id.in_({r["customer_id"] for r in records.values()})))
+        people = {c.id: c.name for c in customers}
+        dependents = {r["family_member_id"] for r in records.values() if r["family_member_id"]}
+        if dependents:
+            people.update({p.id: p.name for p in await repo.session.scalars(
+                repo.select(CustomerFamilyMember).where(CustomerFamilyMember.id.in_(dependents)))})
         for record in records.values():
             record["branch"] = names.get(record["branch_id"])
+            record["customer"] = people.get(record["customer_id"])
+            record["patient"] = people.get(record["family_member_id"] or record["customer_id"])
         if actor.role in ("owner_admin", "pharmacist"):
             items = repo.select(SaleItem).where(SaleItem.sale_id.in_(records.keys())).outerjoin(
                 Item, (Item.id == SaleItem.item_id) & (Item.tenant_id == SaleItem.tenant_id),

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Plus } from 'lucide-react'
-import { label, pathWith, useApi, useWrite, type Branch, type Entity, type Profile, type RecordRow, type Role, type Row, type Value } from './api'
+import { label, localDate, pathWith, useApi, useWrite, type Branch, type Entity, type Profile, type RecordRow, type Role, type Row, type Value } from './api'
 import { asText, Badge, Button, dateColumn, ErrorLine, Field, Input, Loading, Modal, PageTitle, Pagination, Table, useDefinitions, type Definition } from './ui'
 import { PharmacyForm } from './setting-forms'
 import { CreditSettings } from './customer-accounts'
@@ -137,6 +137,11 @@ function Audit() {
     <Field label="From date"><Input type="date" value={date} onChange={event => { setDate(event.target.value); setOffset(0) }} /></Field>
   </div><ErrorLine error={logs.error} />{logs.isPending ? <Loading /> : <Table rows={logs.data?.items} onRow={setSelected} columns={[dateColumn('created_at', 'Time'), { key: 'action' }, { key: 'entity_type' }, { key: 'actor_type' }]} />}
     <Pagination page={logs.data} offset={offset} onChange={setOffset} />
-    {selected && <Modal title={asText(selected.action)} onClose={() => setSelected(undefined)}><div className="stack"><p>{asText(selected.entity_type)} · {asText(selected.entity_id)}</p><h3>Before</h3><pre>{JSON.stringify(selected.old_values, null, 2)}</pre><h3>After</h3><pre>{JSON.stringify(selected.new_values, null, 2)}</pre></div></Modal>}
+    {selected && <Modal title={asText(selected.action)} onClose={() => setSelected(undefined)}><div className="stack">
+      <p>{asText(selected.entity_type)} · {asText(selected.entity_id)}</p>
+      <p className="text-muted break-words">{localDate(selected.created_at)} · {label(asText(selected.actor_type))} {asText(selected.platform_admin_id ?? selected.user_id)}</p>
+      <h3>Before</h3><pre>{JSON.stringify(selected.old_values, null, 2)}</pre>
+      <h3>After</h3><pre>{JSON.stringify(selected.new_values, null, 2)}</pre>
+    </div></Modal>}
   </>
 }

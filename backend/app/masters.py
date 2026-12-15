@@ -30,17 +30,18 @@ PageOffset = Annotated[int, Query(ge=0)]
 
 
 def master_data(row: Base) -> dict:
-    return {column.name: getattr(row, column.name) for column in row.__table__.c if column.name != "tenant_id"}
+    return {column.name: getattr(row, column.name) for column in row.__table__.c
+            if column.name not in {"tenant_id", "family_version"}}
 
 
-def phone_match(value):
+def phone_match(value, column=Customer.phone):
     digits = re.sub("[^0-9]", "", value)
     if not re.fullmatch(r"\+?[0-9() .-]+", value.strip()) or not 8 <= len(digits) <= 15:
-        return Customer.phone == value
+        return column == value
     options = [digits]
     if re.fullmatch(r"(91)?[6-9]\d{9}", digits):
         options = [digits[-10:], "91" + digits[-10:]]
-    return func.regexp_replace(Customer.phone, "[^0-9]", "", "g").in_(options)
+    return func.regexp_replace(column, "[^0-9]", "", "g").in_(options)
 
 
 async def matching_customer(repo, value):
@@ -170,14 +171,21 @@ async def customer_detail(customer_id: UUID, repo: Repository, actor: Context):
     customer = await master_or_404(repo, Customer, customer_id)
     family = await repo.session.scalars(family_query(repo, customer.id))
     history = []
+    accounts = []
     if not actor.support_mode and actor.role in ("owner_admin", "pharmacist", "cashier", "accountant"):
+        root = customer.family_primary_id or customer.id
+        related = repo.select(Customer).where(
+            or_(Customer.id == root, Customer.family_primary_id == root), Customer.id != customer.id,
+        ).order_by(Customer.name, Customer.id).with_only_columns(Customer.id, Customer.name, Customer.phone)
+        accounts = [dict(row) for row in (await repo.session.execute(related)).mappings()]
         recent = repo.select(Sale).where(
             Sale.customer_id == customer_id, Sale.status.in_(("completed", "partially_returned", "returned")),
         ).with_only_columns(Sale.id, Sale.branch_id, Sale.invoice_no, Sale.status, Sale.grand_total,
                             Sale.paid_amount, Sale.due_amount, Sale.completed_at).order_by(
             func.coalesce(Sale.completed_at, Sale.created_at).desc(), Sale.id.desc()).limit(5)
         history = [dict(row) for row in (await repo.session.execute(recent)).mappings()]
-    return {**master_data(customer), "family_members": [master_data(member) for member in family], "sales_history": history}
+    return {**master_data(customer), "family_members": [master_data(member) for member in family],
+            "family_accounts": accounts, "sales_history": history}
 
 
 @router.patch("/customers/{customer_id}")

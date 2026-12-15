@@ -147,7 +147,11 @@ async def upsert_patient(payload: PatientInput, request: Request, response: Resp
     family = await repo.session.scalars(family_query(repo, patient.id))
     response.status_code = 201 if created else 200
     response.headers["Cache-Control"] = "no-store"
-    return {"patient": master_data(patient), "family_members": [master_data(member) for member in family]}
+    # A phone's consent does not extend to other registered accounts.
+    details = master_data(patient)
+    details.pop("family_primary_id", None)
+    details.pop("family_name", None)
+    return {"patient": details, "family_members": [master_data(member) for member in family]}
 
 
 # No WhatsApp order or availability route. These helpers require a staff

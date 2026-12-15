@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Banknote, Barcode, CreditCard, History, Plus, ReceiptText, Search, Smartphone, Split, Trash2 } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
 import { isReadOnly, label, money, pathWith, queryClient, today, useApi, useAuth, useWrite, api, type Custom, type Page, type Profile, type RecordRow, type Row } from './api'
-import { asRow, asText, Badge, Button, DynamicFieldsForm, dynamicColumns, Empty, ErrorLine, Field, Input, Loading, Modal, moneyColumn, PageTitle, Pagination, Table, Tabs, dateColumn, useDefinitions } from './ui'
+import { asRow, asRows, asText, Badge, Button, DynamicFieldsForm, dynamicColumns, Empty, ErrorLine, Field, Input, Loading, Modal, moneyColumn, PageTitle, Pagination, Table, Tabs, dateColumn, useDefinitions } from './ui'
 import { MasterDrawer } from './directories'
 import { cents, decimal, DocumentReturn, Invoice, type Document } from './documents'
 import { ShareOnWhatsApp } from './whatsapp'
@@ -134,6 +134,7 @@ function Pos({ active, onInvoice }: { active: boolean; onInvoice: (sale: Documen
   const query = useApi<{ items: Medicine[] }>(active && search.trim() ? pathWith('/search/medicines', { q: search.trim() }) : null, 0)
   const customers = useApi<Page<RecordRow>>(active ? pathWith('/customers', { q: customerQ, limit: 30 }) : null, 0)
   const selectedCustomer = useApi<RecordRow>(customer ? `/customers/${customer}` : null)
+  const related = asRows(selectedCustomer.data?.family_accounts)
   const account = useAccount(active ? customer : '')
   useEffect(() => {
     const digits = phoneKey(customerQ)
@@ -226,6 +227,11 @@ function Pos({ active, onInvoice }: { active: boolean; onInvoice: (sale: Documen
           {selectedCustomer.data && !customers.data?.items.some(row => row.id === customer) && <option value={customer}>{asText(selectedCustomer.data.name)}</option>}
           {customers.data?.items.map(row => <option key={row.id} value={row.id}>{asText(row.name)} · {asText(row.phone)}</option>)}
         </select></Field><Button aria-label="Add customer" onClick={() => setDrawer('customer')}><Plus size={17} /></Button></div>
+      {customer && related.length > 0 && <Field label="Switch billing account"><select className="input" value="" disabled={write.isPending} onChange={event => {
+        if (!event.target.value) return
+        setCustomer(event.target.value); setCustomerQ(''); setFamily(''); write.reset()
+      }}><option value="">Other registered family members</option>{related.map(row =>
+        <option key={asText(row.id)} value={asText(row.id)}>{asText(row.name)} · {asText(row.phone)}</option>)}</select></Field>}
       {customer && <div className="pos-customer"><Field label="Family member"><select className="input" value={family} onChange={event => setFamily(event.target.value)}><option value="">Customer themself</option>{families.data?.map(row => <option key={asText(row.id)} value={asText(row.id)}>{asText(row.name)}</option>)}</select></Field><Button aria-label="Add family member" onClick={() => setDrawer('family_member')}><Plus size={17} /></Button></div>}
     </section>
     {unresolved && <p className="notice">{customers.isFetching ? 'Finding customer…' : 'Select a customer or clear the search for a walk-in sale.'}</p>}

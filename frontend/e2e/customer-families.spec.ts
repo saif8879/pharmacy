@@ -1,0 +1,53 @@
+import { expect, test } from '@playwright/test'
+import { button, identifier, login, mumbai, navigation, stocked, tenantApi } from './fixtures'
+
+test('owner reviews a duplicate, links two profiles, switches billing accounts and unlinks', async ({ page }) => {
+  await login(page)
+  const api = await tenantApi(page)
+  const key = identifier()
+  const customer = (name: string, suffix: string) => api.create<{ id: string; name: string; phone: string }>('/customers', {
+    name: name + ' ' + key, phone: '98' + parseInt(key, 16).toString().slice(-7).padStart(7, '0') + suffix,
+    family_name: name + ' household ' + key,
+  })
+  const source = await customer('Anjali', '1')
+  const primary = await customer('Vijay', '2')
+  await api.create(`/customers/${primary.id}/family-members`, { name: 'Child', phone: source.phone })
+  const { batchId } = await stocked(api, key)
+  const sale = await api.create<{ invoice_no: string }>('/sales', {
+    customer_id: source.id, lines: [{ batch_id: batchId, qty: 1 }],
+  })
+  await page.goto(`/${mumbai}/customers?id=${source.id}`)
+  const family = page.getByRole('region', { name: 'Family members' })
+  await button(page, 'Move to Existing Family').click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('textbox').fill('Vijay household ' + key)
+  await dialog.getByRole('button', { name: /Review move/ }).filter({ hasText: primary.name }).click()
+  await expect(dialog).toContainText('Child')
+  await expect(dialog).toContainText('mobile number')
+  await expect(button(page, 'Confirm move')).toBeDisabled()
+  await dialog.getByRole('checkbox').check()
+  await button(page, 'Confirm move').click()
+  await expect(family).toContainText('joined Vijay household')
+  await family.getByRole('link', { name: primary.name }).click()
+  await expect(family).toContainText('₹15.00 due')
+  await expect(page.getByText(sale.invoice_no, { exact: false })).toHaveCount(0)
+  await page.getByLabel('Show history for').selectOption('family')
+  await expect(page.locator('summary').filter({ hasText: sale.invoice_no })).toContainText(source.name)
+  await navigation(page).getByRole('link', { name: 'Sales' }).click()
+  await page.getByPlaceholder('Find by name or phone').fill(primary.phone)
+  await page.getByLabel('Switch billing account').selectOption(source.id)
+  await expect(page.getByRole('region', { name: 'Customer account' })).toContainText(source.name)
+  await page.goto(`/${mumbai}/reports?report=family-sales`)
+  await page.getByRole('link', { name: 'Vijay household ' + key }).click()
+  await expect(family).toContainText(source.name)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(`/${mumbai}/customers?id=${source.id}`)
+  await button(page, 'Unlink').click()
+  await expect(dialog).toContainText('Separate account')
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTruthy()
+  await dialog.getByRole('checkbox').check()
+  await button(page, 'Confirm unlink').click()
+  await expect(family).toContainText('separate account')
+  await expect(family).not.toContainText(primary.name)
+  await expect(page.locator('summary').filter({ hasText: sale.invoice_no })).toContainText(source.name)
+})

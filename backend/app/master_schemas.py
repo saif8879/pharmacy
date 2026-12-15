@@ -32,6 +32,7 @@ class PersonFields(MasterInput):
 
 class CustomerPatch(PersonFields):
     name: Name | None = None
+    family_name: Name | None = None
     phone: ShortText | None = None
     whatsapp_opt_in: bool = False
     address: str | None = None

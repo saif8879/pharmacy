@@ -256,6 +256,10 @@ class Customer(Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "phone"),
         UniqueConstraint("tenant_id", "id", name="uq_customer_network_ref"),
+        ForeignKeyConstraint(["tenant_id", "family_primary_id"], ["customers.tenant_id", "customers.id"],
+                             name="fk_customer_primary"),
+        CheckConstraint("family_primary_id <> id", name="ck_customer_not_self"),
+        Index("ix_customer_family_primary", "tenant_id", "family_primary_id"),
         Index("ix_customer_phone_digits", "tenant_id", text("regexp_replace(phone, '[^0-9]', '', 'g')")),
         Index("idx_customers_tenant_name", "tenant_id", "name"),
         Index(
@@ -271,6 +275,9 @@ class Customer(Base):
     name = mapped_column(String(255), nullable=False)
     phone = mapped_column(String(50), nullable=False)
     whatsapp_opt_in = mapped_column(Boolean, nullable=False, server_default=text("FALSE"))
+    family_primary_id = mapped_column(UUID)
+    family_name = mapped_column(String(255))
+    family_version = mapped_column(Integer, nullable=False, server_default=text("0"))
     age = mapped_column(SmallInteger)
     gender = mapped_column(String(20))
     address = mapped_column(Text)

@@ -28,6 +28,7 @@ export function Dashboard({ profile }: { profile: Profile }) {
     { title: 'Check inventory', to: '/inventory', icon: Boxes, visible: true },
     { title: 'View low stock', to: '/inventory?view=low', icon: TrendingUp, visible: true },
     { title: 'View near expiry', to: '/inventory?view=expiry', icon: CalendarClock, visible: true },
+    { title: 'Family sales', to: '/reports?report=family-sales', icon: Wallet, visible: finance && !profile.support_mode },
   ].filter(row => row.visible)
   const data = summary.data
   const trend = (days === 7 ? data?.sales_trend_7d : data?.sales_trend_30d) ?? []

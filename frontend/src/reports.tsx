@@ -1,22 +1,24 @@
 import { useState } from 'react'
 import { Download, FileSpreadsheet } from 'lucide-react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { can, download, label, money, pathWith, roles, today, useApi, type Profile, type Row } from './api'
 import { asRow, Button, ErrorLine, Field, Input, Loading, moneyColumn, PageTitle, Table } from './ui'
 
 const reports = [
   { id: 'daily-sales', name: 'Daily sales', buying: false }, { id: 'item-sales', name: 'Item sales', buying: false },
+  { id: 'family-sales', name: 'Family sales', buying: false },
   { id: 'purchases', name: 'Purchases', buying: true }, { id: 'low-stock', name: 'Low stock', buying: true },
   { id: 'near-expiry', name: 'Near expiry', buying: true }, { id: 'supplier-outstanding', name: 'Supplier outstanding', buying: true },
   { id: 'daily-collections', name: 'Daily collections', buying: false }, { id: 'margin-summary', name: 'Margin summary', buying: false },
 ]
 const monetary = new Set(['subtotal', 'discount_total', 'tax_total', 'grand_total', 'paid_amount', 'due_amount', 'gross_sales', 'tax', 'net_revenue', 'stock_value_at_risk', 'purchase_rate', 'total_purchases', 'paid', 'net_payable', 'inflows', 'outflows', 'net', 'cost', 'gross_profit'])
 const countFields = new Set(['invoice_count', 'qty_sold', 'qty_on_hand', 'current_stock', 'shortfall'])
-const hiddenFields = new Set(['item_id', 'branch_id', 'batch_id', 'supplier_id'])
+const hiddenFields = new Set(['item_id', 'branch_id', 'batch_id', 'supplier_id', 'primary_customer_id'])
 
 export function Reports({ profile }: { profile: Profile }) {
   const [url, setUrl] = useSearchParams()
-  const choices = reports.filter(report => profile.user.role !== 'purchase_manager' || report.buying)
+  const choices = reports.filter(report => (profile.user.role !== 'purchase_manager' || report.buying)
+    && !(profile.support_mode && report.id === 'family-sales'))
   const current = choices.find(report => report.id === url.get('report')) ?? choices[0]
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
@@ -30,8 +32,13 @@ export function Reports({ profile }: { profile: Profile }) {
   const params = { from_date: asOf ? undefined : from, to_date: asOf ? undefined : to, branch_id: branch, days: current.id === 'near-expiry' ? days : undefined }
   const query = useApi<{ items: Row[]; cash_book?: Row }>(invalid ? null : pathWith(`/reports/${current.id}`, params))
   const rows = query.data?.items ?? []
-  const columns = Object.keys(rows[0] ?? {}).filter(key => !hiddenFields.has(key)).map(key => monetary.has(key)
-    ? moneyColumn(key, label(key)) : { key, label: label(key), align: countFields.has(key) ? 'right' as const : undefined, render: key === 'margin_pct' ? (row: Row) => row[key] == null ? '—' : `${row[key]}%` : undefined })
+  const columns = Object.keys(rows[0] ?? {}).filter(key => !hiddenFields.has(key)).map(key => {
+    if (key === 'family') return { key, label: 'Family', render: (row: Row) =>
+      <Link className="text-link" to={`/${profile.tenant.pharmcode}/customers?id=${row.primary_customer_id}`}>{String(row.family)}</Link> }
+    if (monetary.has(key)) return moneyColumn(key, label(key))
+    return { key, label: label(key), align: countFields.has(key) ? 'right' as const : undefined,
+      render: key === 'margin_pct' ? (row: Row) => row[key] == null ? '—' : `${row[key]}%` : undefined }
+  })
   const totals = query.data?.cash_book ? Object.entries(asRow(query.data.cash_book)) :
     columns.filter(column => monetary.has(column.key) || countFields.has(column.key)).slice(0, 3).map(column => [column.key, rows.reduce((sum, row) => sum + Number(row[column.key] ?? 0), 0)])
   async function exportFile(path: string, filename: string) {
@@ -55,6 +62,7 @@ export function Reports({ profile }: { profile: Profile }) {
       </select></Field>
       {current.id === 'near-expiry' && <Field label="Expiry window (days)"><Input type="number" min={0} max={3650} value={days} onChange={event => setDays(event.target.value)} /></Field>}
     </div><ErrorLine error={invalid ? new Error('The start date must be on or before the end date.') : failure ?? query.error} />
+    {current.id === 'family-sales' && <p className="text-sm text-muted">Registered customers grouped by current family. Purchases are net of returns. Paid and due reflect the latest balances on invoices in this period.</p>}
     {totals.length > 0 && <div className="report-summary">{totals.map(([key, value]) => <div key={String(key)}><span>{label(String(key))}</span><strong>{monetary.has(String(key)) ? money(value) : String(value)}</strong></div>)}</div>}
     {!invalid && (query.isPending ? <Loading /> : <Table rows={rows} columns={columns} />)}
     </section>
